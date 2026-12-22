@@ -1,0 +1,218 @@
+"""Shared plumbing for the diffusion notebooks: the grid, the time loop with stored frames, pictures,
+the live view, and GIFs.  The notebooks supply the physics: initial fields and a step function.
+
+Fields are dicts of name -> array on the grid, e.g. {"u": u, "v": v} or {"w": w}.  An array can have
+shape (N, N), indexed [i, j] for (x_i, y_j), or be flattened to length N*N in the same order.
+
+    run = simulate({"w": w0}, step, dt, T)   # step(fields) -> fields advances one time step
+    plot_fields({"w": w0})                   # a picture before any run
+    run.plot()                               # final state
+    run.plot(1000)                           # the kept frame closest to t = 1000
+    run.save_gif("drop.gif")
+    run.frames["w"]                          # every kept frame, shape (n_frames, N, N)
+"""
+from time import perf_counter
+
+import numpy as np
+import matplotlib.pyplot as plt
+from matplotlib.animation import FuncAnimation, PillowWriter
+from matplotlib.colors import LinearSegmentedColormap, PowerNorm
+from IPython.display import display
+
+DEFAULT_CMAPS = ("magma", "viridis", "cividis", "plasma")
+
+# white at 0 (dry paper), darker blue for wetter: unlike "Blues", whose lowest colour is already a pale blue
+PAPER = LinearSegmentedColormap.from_list("paper", ["white", "#c6dbef", "#2171b5", "#08306b"])
+
+
+def make_grid(N):
+    """N points per direction on [0, 1], edges included.  Returns x, h, X, Y with X[i, j] = x_i, Y[i, j] = y_j."""
+    x = np.linspace(0, 1, N)
+    X, Y = np.meshgrid(x, x, indexing="ij")
+    return x, x[1] - x[0], X, Y
+
+
+def field_limits(fields):
+    """{name: (min, max)} over everything in each entry: one snapshot, or all frames of a run."""
+    return {name: (float(np.min(w)), float(np.max(w))) for name, w in fields.items()}
+
+
+def _square(w):
+    """(N, N) or (N*N,) -> (N, N), indexed [i, j] for (x_i, y_j)."""
+    n = int(round(np.sqrt(np.size(w))))
+    return np.reshape(w, (n, n))
+
+
+class Panels:
+    """One map per field, each with its own colour bar.  With slice_y, each map is followed by a line plot
+    of that field along y = slice_y (the grid line nearest it), whose vertical range matches the colour bar.
+
+    style = {name: {...}} sets how each field is drawn; every key is optional:
+        "cmap":  colour map (default: magma, viridis, ... in field order)
+        "gamma": colour stretch; 1 is linear, 0.5 a square root, which brings out small values
+        "edge":  draw a line on the map where the field equals this value (e.g. a wet edge)
+    """
+
+    def __init__(self, fields, t=0.0, clims=None, style=None, slice_y=None):
+        self.names = list(fields)
+        style = style or {}
+        self.edge_levels = {name: style.get(name, {}).get("edge") for name in self.names}
+        self.edges = {name: None for name in self.names}           # the current edge line of each field
+        self.slice_y = slice_y
+        per_field = 1 if slice_y is None else 2
+        self.fig, axes = plt.subplots(1, per_field * len(self.names), squeeze=False, constrained_layout=True,
+                                      figsize=(4.5 * per_field * len(self.names), 4))
+        axes = axes[0]
+        n = _square(fields[self.names[0]]).shape[0]
+        self.x = np.linspace(0, 1, n)
+        self.j = None if slice_y is None else int(np.argmin(np.abs(self.x - slice_y)))
+
+        self.maps, self.map_axes, self.lines, self.line_axes = {}, {}, {}, {}
+        for k, name in enumerate(self.names):
+            ax = axes[per_field * k]
+            look = style.get(name, {})
+            cmap = look.get("cmap", DEFAULT_CMAPS[k % len(DEFAULT_CMAPS)])
+            gamma = look.get("gamma", 1)
+            self.maps[name] = ax.imshow(_square(fields[name]).T, origin="lower", extent=[0, 1, 0, 1], cmap=cmap,
+                                        norm=None if gamma == 1 else PowerNorm(gamma))
+            self.fig.colorbar(self.maps[name], ax=ax, shrink=0.85)
+            ax.set_xlabel("$x$"); ax.set_ylabel("$y$")
+            self.map_axes[name] = ax
+            if slice_y is not None:
+                y_j = self.x[self.j]
+                ax.axhline(y_j, color="0.5", lw=0.8, ls="--")          # where the slice is taken
+                lax = axes[per_field * k + 1]
+                (self.lines[name],) = lax.plot(self.x, _square(fields[name])[:, self.j], color="C0")
+                lax.set_xlim(0, 1)
+                lax.set_xlabel("$x$")
+                lax.grid(alpha=0.3)
+                self.line_axes[name] = lax
+        self.show(fields, t, clims)
+
+    def show(self, fields, t, clims=None):
+        """Draw the fields at time t on the colour scales clims ({name: (lo, hi)}; None: rescale to these fields)."""
+        clims = clims or field_limits(fields)
+        for name in self.names:
+            w = _square(fields[name])
+            lo, hi = clims[name]
+            self.maps[name].set_data(w.T)
+            self.maps[name].set_clim(lo, hi)
+            self.map_axes[name].set_title(f"${name}(x, y, t={t:g})$")
+            level = self.edge_levels[name]
+            if self.edges[name] is not None:
+                self.edges[name].remove()                               # the previous frame's edge line
+                self.edges[name] = None
+            if level is not None and w.min() < level < w.max():        # only if the field crosses the level
+                self.edges[name] = self.map_axes[name].contour(self.x, self.x, w.T, levels=[level],
+                                                               colors="k", linewidths=0.8)
+            if self.slice_y is not None:
+                pad = 0.05 * (hi - lo) or 0.05 * abs(hi) or 0.05     # never a zero-height range
+                self.lines[name].set_ydata(w[:, self.j])
+                self.line_axes[name].set_ylim(lo - pad, hi + pad)
+                self.line_axes[name].set_title(f"${name}(x, {self.x[self.j]:.3g}, t={t:g})$")
+
+
+def plot_fields(fields, t=0.0, clims=None, style=None, slice_y=None):
+    """Plot some fields once, e.g. the initial condition before a run (after a run, use run.plot)."""
+    Panels(fields, t, clims, style, slice_y)
+    plt.show()
+
+
+class LiveView(Panels):
+    """Panels shown below the running cell; update() redraws them in place."""
+
+    def __init__(self, fields, t=0.0, clims=None, style=None, slice_y=None):
+        super().__init__(fields, t, clims, style, slice_y)
+        plt.close(self.fig)                      # keep the inline backend from also printing a static copy
+        self.handle = display(self.fig, display_id=True)    # None outside Jupyter (e.g. a plain script)
+
+    def update(self, fields, t, clims=None):
+        self.show(fields, t, clims)
+        if self.handle is not None:
+            self.handle.update(self.fig)
+
+
+class Run:
+    """The result of simulate(): kept frames plus ways to look at them.
+
+    All pictures share one colour scale over the whole run (clims) unless rescale_colors is True,
+    in which case each picture rescales to its own min and max."""
+
+    def __init__(self, times, frames, n_steps, elapsed, rescale_colors, style, slice_y):
+        self.times = times                      # 1D array, times[0] = 0, times[-1] = final time
+        self.frames = frames                    # {name: array (n_frames, N, N)}, frames[name][k] at times[k]
+        self.n_steps = n_steps
+        self.elapsed = elapsed                  # wall-clock seconds spent in the time loop
+        self.rescale_colors = rescale_colors
+        self.style = style                      # how each field is drawn (see Panels)
+        self.slice_y = slice_y
+
+    @property
+    def final(self):
+        return {name: fr[-1] for name, fr in self.frames.items()}
+
+    @property
+    def clims(self):
+        return None if self.rescale_colors else field_limits(self.frames)
+
+    def at(self, t):
+        """(fields, t_k) for the kept frame closest to time t."""
+        k = int(np.argmin(np.abs(self.times - t)))
+        return {name: fr[k] for name, fr in self.frames.items()}, self.times[k]
+
+    def plot(self, t=None, rescale_colors=None):
+        """Plot the kept frame closest to t (default: the final state).  rescale_colors overrides the run's setting."""
+        fields, tk = self.at(self.times[-1] if t is None else t)
+        rescale = self.rescale_colors if rescale_colors is None else rescale_colors
+        plot_fields(fields, tk, None if rescale else field_limits(self.frames), self.style, self.slice_y)
+
+    def save_gif(self, filename="movie.gif", fps=10):
+        """One GIF frame per kept frame, drawn exactly like plot()."""
+        clims = self.clims
+        first, t0 = self.at(self.times[0])
+        panels = Panels(first, t0, clims, self.style, self.slice_y)
+
+        def update(k):
+            panels.show({name: fr[k] for name, fr in self.frames.items()}, self.times[k], clims)
+            return list(panels.maps.values()) + list(panels.lines.values())
+
+        FuncAnimation(panels.fig, update, frames=len(self.times)).save(filename, writer=PillowWriter(fps=fps))
+        plt.close(panels.fig)
+        print(f"saved {len(self.times)} frames to {filename}")
+
+
+def simulate(fields0, step, dt, T, n_frames=100, live_view=False, rescale_colors=False, style=None, slice_y=None):
+    """Run from t = 0 to t = T with step(fields) -> fields, and return a Run.
+
+    About n_frames frames are kept, evenly spaced; the first is t = 0 and the last is the final state, so the
+    last GIF frame and run.plot() always show the same thing.  Frames are copies, so a step may work in place.
+    style and slice_y say how the pictures are drawn (see Panels).
+
+    The live view (if on) rescales its colours every redraw when rescale_colors is True.  Otherwise its scale
+    is the range of every frame kept so far: it only widens, and by the end equals the run's colour scale.
+    """
+    n_steps = int(round(T / dt))
+    keep_every = max(1, n_steps // n_frames)
+    names = list(fields0)
+    fields = {name: np.array(fields0[name], dtype=float) for name in names}   # a copy: fields0 is never touched
+
+    times = [0.0]
+    kept = {name: [fields[name].copy()] for name in names}
+    seen = field_limits(fields)                                  # range of the kept frames so far
+    view = LiveView(fields, 0.0, None, style, slice_y) if live_view else None
+
+    start = perf_counter()
+    for n in range(1, n_steps + 1):
+        fields = step(fields)
+        if n % keep_every == 0 or n == n_steps:
+            times.append(n * dt)
+            for name in names:
+                kept[name].append(np.array(fields[name], dtype=float))   # a copy
+            seen = {name: (min(seen[name][0], lo), max(seen[name][1], hi))
+                    for name, (lo, hi) in field_limits(fields).items()}
+            if view and (len(times) % 5 == 0 or n == n_steps):         # redraw about every 5th kept frame
+                view.update(fields, n * dt, None if rescale_colors else seen)
+    elapsed = perf_counter() - start
+
+    frames = {name: np.array(kept[name]) for name in names}
+    return Run(np.array(times), frames, n_steps, elapsed, rescale_colors, style or {}, slice_y)
