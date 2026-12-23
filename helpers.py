@@ -16,7 +16,7 @@ from time import perf_counter
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.animation import FuncAnimation, PillowWriter
-from matplotlib.colors import LinearSegmentedColormap, PowerNorm
+from matplotlib.colors import LinearSegmentedColormap, PowerNorm, to_rgb
 from IPython.display import display
 
 DEFAULT_CMAPS = ("magma", "viridis", "cividis", "plasma")
@@ -43,6 +43,16 @@ def _square(w):
     return np.reshape(w, (n, n))
 
 
+def _mix_colours(amounts, colours, scales, gamma):
+    """Inks on white paper: each dye takes away the light its colour doesn't reflect, in proportion to
+    (amount / scale)^gamma (at most 1), and overlapping dyes multiply, so cyan over yellow is green."""
+    rgb = np.ones(amounts[0].shape + (3,))
+    for a, colour, scale in zip(amounts, colours, scales):
+        strength = np.clip(a / scale, 0.0, 1.0) ** gamma
+        rgb *= 1.0 - strength[..., None] * (1.0 - np.asarray(colour))
+    return rgb
+
+
 class Panels:
     """One map per field, each with its own colour bar.  With slice_y, each map is followed by a line plot
     of that field along y = slice_y (the grid line nearest it), whose vertical range matches the colour bar.
@@ -51,25 +61,51 @@ class Panels:
         "cmap":  colour map (default: magma, viridis, ... in field order)
         "gamma": colour stretch; 1 is linear, 0.5 a square root, which brings out small values
         "edge":  draw a line on the map where the field equals this value (e.g. a wet edge)
+
+    A style entry with "mix" draws several fields as one picture of dyes on white paper instead:
+        "mix":     {colour: [field, ...]}: each dye's colour (any matplotlib colour) and the fields that add up
+                   to its amount; these fields get no panels of their own, and the picture takes the place of
+                   the first of them
+        "scale":   the amount that shows a dye at full strength (default 1); with rescale_colors, each
+                   picture uses its own largest amount of each dye instead
+        "gamma":   colour stretch, as above
+        "outline": (field, value): draw a line on the picture where that field equals the value
+    The slice plot of a mix has one line per dye, in (a darker shade of) its colour.
     """
 
     def __init__(self, fields, t=0.0, clims=None, style=None, slice_y=None):
-        self.names = list(fields)
         style = style or {}
+        self.mixes = {name: look for name, look in style.items() if "mix" in look}
+        mixed = {}
+        for name, look in self.mixes.items():
+            for parts in look["mix"].values():
+                for part in parts:
+                    if part not in fields:
+                        raise ValueError(f"style {name!r} mixes field {part!r}, which is not one of the fields {list(fields)}")
+                    mixed.setdefault(part, name)
+        self.names = []                                             # the panels, in field order
+        for field in fields:
+            panel = mixed.get(field, field)
+            if panel not in self.names:
+                self.names.append(panel)
         self.edge_levels = {name: style.get(name, {}).get("edge") for name in self.names}
         self.edges = {name: None for name in self.names}           # the current edge line of each field
+        self.outlines = {name: None for name in self.mixes}         # the current outline of each mix
         self.slice_y = slice_y
         per_field = 1 if slice_y is None else 2
         self.fig, axes = plt.subplots(1, per_field * len(self.names), squeeze=False, constrained_layout=True,
                                       figsize=(4.5 * per_field * len(self.names), 4))
         axes = axes[0]
-        n = _square(fields[self.names[0]]).shape[0]
+        n = _square(fields[next(iter(fields))]).shape[0]
         self.x = np.linspace(0, 1, n)
         self.j = None if slice_y is None else int(np.argmin(np.abs(self.x - slice_y)))
 
         self.maps, self.map_axes, self.lines, self.line_axes = {}, {}, {}, {}
         for k, name in enumerate(self.names):
             ax = axes[per_field * k]
+            if name in self.mixes:
+                self._add_mix(name, ax, axes[per_field * k + 1] if slice_y is not None else None)
+                continue
             look = style.get(name, {})
             cmap = look.get("cmap", DEFAULT_CMAPS[k % len(DEFAULT_CMAPS)])
             gamma = look.get("gamma", 1)
@@ -89,10 +125,50 @@ class Panels:
                 self.line_axes[name] = lax
         self.show(fields, t, clims)
 
+    def _add_mix(self, name, ax, lax):
+        look = self.mixes[name]
+        self.maps[name] = ax.imshow(np.ones((len(self.x), len(self.x), 3)), origin="lower", extent=[0, 1, 0, 1])
+        ax.set_xlabel("$x$"); ax.set_ylabel("$y$")
+        self.map_axes[name] = ax
+        if lax is not None:
+            ax.axhline(self.x[self.j], color="0.5", lw=0.8, ls="--")
+            self.lines[name] = [lax.plot(self.x, 0 * self.x, color=0.75 * np.asarray(to_rgb(colour)), label=str(colour))[0]
+                                for colour in look["mix"]]
+            lax.set_xlim(0, 1); lax.set_xlabel("$x$"); lax.grid(alpha=0.3); lax.legend(fontsize="small")
+            self.line_axes[name] = lax
+
+    def _show_mix(self, name, fields, t, rescale):
+        look = self.mixes[name]
+        amounts = [sum(_square(fields[part]) for part in parts) for parts in look["mix"].values()]
+        scale = look.get("scale", 1.0)
+        scales = [(a.max() if a.max() > 0 else 1.0) if rescale else scale for a in amounts]
+        rgb = _mix_colours(amounts, [to_rgb(c) for c in look["mix"]], scales, look.get("gamma", 1))
+        self.maps[name].set_data(rgb.transpose(1, 0, 2))
+        self.map_axes[name].set_title(f"{name}, t = {t:g}")
+        if self.outlines[name] is not None:
+            self.outlines[name].remove()
+            self.outlines[name] = None
+        if "outline" in look:
+            field, level = look["outline"]
+            w = _square(fields[field])
+            if w.min() < level < w.max():
+                self.outlines[name] = self.map_axes[name].contour(self.x, self.x, w.T, levels=[level],
+                                                                  colors="k", linewidths=0.8)
+        if self.slice_y is not None:
+            for line, a in zip(self.lines[name], amounts):
+                line.set_ydata(a[:, self.j])
+            hi = max(scales) if not rescale else max(a.max() for a in amounts) or 1.0
+            self.line_axes[name].set_ylim(-0.05 * hi, 1.05 * hi)
+            self.line_axes[name].set_title(f"dye along y = {self.x[self.j]:.3g}, t = {t:g}")
+
     def show(self, fields, t, clims=None):
         """Draw the fields at time t on the colour scales clims ({name: (lo, hi)}; None: rescale to these fields)."""
+        rescale = clims is None
         clims = clims or field_limits(fields)
         for name in self.names:
+            if name in self.mixes:
+                self._show_mix(name, fields, t, rescale)
+                continue
             w = _square(fields[name])
             lo, hi = clims[name]
             self.maps[name].set_data(w.T)
@@ -174,7 +250,8 @@ class Run:
 
         def update(k):
             panels.show({name: fr[k] for name, fr in self.frames.items()}, self.times[k], clims)
-            return list(panels.maps.values()) + list(panels.lines.values())
+            lines = [l for ls in panels.lines.values() for l in (ls if isinstance(ls, list) else [ls])]
+            return list(panels.maps.values()) + lines
 
         FuncAnimation(panels.fig, update, frames=len(self.times)).save(filename, writer=PillowWriter(fps=fps))
         plt.close(panels.fig)

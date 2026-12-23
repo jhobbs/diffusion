@@ -57,6 +57,26 @@ def test_three_dyes_starts_with_three_equal_bumps_on_an_equilateral_triangle():
     assert abs(water / expected - 1) < 1e-6                           # three whole Gaussians, none cut off
 
 
+def test_three_dyes_each_bump_carries_its_own_dye():
+    ns = load("three dyes.ipynb")
+    f0, dyes, B, X, Y, w0 = ns["fields0"], ns["dyes"], np.array(ns["bumps"]), ns["X"], ns["Y"], ns["w0"]
+    assert len(dyes) == 3 and set(f0) == {"w", *dyes, *(n + " bound" for n in dyes)}
+    assert np.array_equal(f0["w"], w0)
+    assert np.allclose(sum(f0[n] for n in dyes), w0, rtol=1e-14, atol=0)      # all the water starts dyed
+    for n, b in zip(dyes, B):
+        i, j = np.unravel_index(np.argmax(f0[n]), w0.shape)
+        assert np.hypot(X[i, j] - b[0], Y[i, j] - b[1]) <= ns["h"], n           # each dye sits on its own bump
+        assert np.all(f0[n + " bound"] == 0) and f0[n].min() >= 0
+    assert all(np.isfinite(f0[n]).all() for n in f0)
+
+def test_three_dyes_fields_fit_the_stepper_and_the_picture():
+    ns = load("three dyes.ipynb")
+    step = paper.make_stepper(ns["N"], ns["dt"], ns["D_w"], ns["sheet"], ns["dyes"])
+    out = step(ns["fields0"])
+    assert set(out) == set(ns["fields0"])
+    mix = ns["style"]["dyes"]["mix"]
+    assert {f for parts in mix.values() for f in parts} == set(ns["fields0"]) - {"w"}   # the picture shows all the dye
+
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     failed = 0

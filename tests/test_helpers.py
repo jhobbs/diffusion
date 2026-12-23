@@ -100,6 +100,72 @@ def test_gif_with_style_redraws_the_edge_every_frame():
     run.save_gif(path)
     assert Image.open(path).n_frames == len(run.times) == 5
 
+def dyed_paper(N=16):
+    x, h, X, Y = make_grid(N)
+    cyan = np.where(X < 0.5, 1.0, 0.0) * np.where(Y < 0.5, 1.0, 0.0)       # bottom-left quarter, full strength
+    yellow = np.where(X < 0.5, 1.0, 0.0) * np.where(Y < 0.25, 1.0, 0.0)    # overlaps cyan in the bottom strip
+    fields = {"w": 0.5 + 0 * X, "c": 0.5 * cyan, "c bound": 0.5 * cyan, "y": yellow, "y bound": 0 * X}
+    style = {"dyes": {"mix": {"cyan": ["c", "c bound"], "yellow": ["y", "y bound"]}},
+             "w": {"cmap": PAPER}}
+    return fields, style, X, Y
+
+def test_mix_draws_the_dyes_as_one_picture_of_the_paper():
+    fields, style, X, Y = dyed_paper()
+    p = Panels(fields, style=style, slice_y=0.1)
+    assert list(p.maps) == ["w", "dyes"]                     # the mixed fields get no panels of their own
+    rgb = np.asarray(p.maps["dyes"].get_array()).transpose(1, 0, 2)     # back to [i, j] = (x_i, y_j)
+    white = (X > 0.5)
+    assert np.allclose(rgb[white], 1.0)                                 # no dye: white paper
+    only_cyan = (X < 0.5) & (Y > 0.25) & (Y < 0.5)                      # dissolved 0.5 + bound 0.5 = full strength
+    assert np.allclose(rgb[only_cyan], [0.0, 1.0, 1.0])
+    both = (X < 0.5) & (Y < 0.25)
+    assert np.allclose(rgb[both], [0.0, 1.0, 0.0])                      # cyan over yellow: green, like inks
+    assert len(p.lines["dyes"]) == 2                                    # one slice line per dye
+
+def test_mix_scale_gamma_and_rescale():
+    fields, style, X, Y = dyed_paper()
+    fields = {k: 0.25 * v if k != "w" else v for k, v in fields.items()}  # a quarter strength
+    style["dyes"].update(gamma=0.5)
+    p = Panels(fields, style=style, clims=field_limits(fields))
+    rgb = np.asarray(p.maps["dyes"].get_array()).transpose(1, 0, 2)
+    only_cyan = (X < 0.5) & (Y > 0.25) & (Y < 0.5)
+    assert np.allclose(rgb[only_cyan], [1 - 0.25**0.5, 1.0, 1.0])       # scale 1 (default), square-root stretch
+    p.show(fields, 1.0, None)                                           # rescale_colors: this picture's own maximum
+    rgb = np.asarray(p.maps["dyes"].get_array()).transpose(1, 0, 2)
+    assert np.allclose(rgb[only_cyan], [0.0, 1.0, 1.0])
+
+def test_mix_outline_follows_another_field():
+    fields, style, X, Y = dyed_paper()
+    style["dyes"]["outline"] = ("w", 0.5)
+    fields["w"] = X
+    p = Panels(fields, style=style)
+    seg = np.concatenate(p.outlines["dyes"].allsegs[0])
+    assert np.allclose(seg[:, 0], 0.5)                                  # drawn where w = X = 0.5
+    p.show({**fields, "w": 0.25 * X}, 1.0)
+    assert p.outlines["dyes"] is None                                   # w no longer crosses 0.5: no line
+    p.show(fields, 2.0)
+    assert len(p.map_axes["dyes"].collections) == 1                     # old lines removed
+
+def test_mix_missing_field_is_an_error():
+    fields, style, X, Y = dyed_paper()
+    del fields["y bound"]
+    try:
+        Panels(fields, style=style)
+    except ValueError as e:
+        assert "y bound" in str(e)
+    else:
+        raise AssertionError("a mix naming a field that isn't there must say so")
+
+def test_gif_and_plot_with_a_mix():
+    from PIL import Image
+    fields, style, X, Y = dyed_paper()
+    style["dyes"]["outline"] = ("w", 0.3)
+    run = simulate(fields, lambda f: {k: 0.8 * v for k, v in f.items()}, dt=1.0, T=4.0, slice_y=0.1, style=style)
+    run.plot(); run.plot(2.0, rescale_colors=True)
+    path = os.path.join(tempfile.mkdtemp(), "t.gif")
+    run.save_gif(path)
+    assert Image.open(path).n_frames == len(run.times) == 5
+
 if __name__ == "__main__":
     import io, contextlib
     warnings.filterwarnings("ignore", "FigureCanvasAgg is non-interactive")
