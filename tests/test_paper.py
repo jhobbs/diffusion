@@ -1,20 +1,12 @@
-"""Tests for 'water drop.ipynb' (its code cells are run here).  Run from anywhere: python tests/test_water.py"""
-import json, os, sys, numpy as np, matplotlib
+"""Tests for paper.py, the water-on-paper solver shared by the water notebooks.  Run from anywhere: python tests/test_paper.py"""
+import io, os, sys, contextlib, numpy as np, matplotlib
 matplotlib.use("Agg")
 import warnings; warnings.filterwarnings("ignore", "FigureCanvasAgg is non-interactive")
 from scipy.sparse import diags, kron, identity
 repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, repo)
 from helpers import simulate, make_grid
-
-nb = json.load(open(os.path.join(repo, "water drop.ipynb")))
-cells = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
-ns = {}
-for s in cells:
-    if "= simulate(" in s or "run.save_gif(" in s or "run.plot(" in s:
-        continue                                            # skip the run / GIF / look-around cells
-    exec("\n".join(l for l in s.splitlines() if not l.lstrip().startswith("%")), ns)
-assemble, make_stepper, cell_areas = ns["assemble"], ns["make_stepper"], ns["cell_areas"]
+from paper import Diffusivity, assemble, make_stepper, cell_areas, total_water, report, gif_name
 
 def neumann_S(N):
     h = 1 / (N - 1)
@@ -65,36 +57,35 @@ def test_water_reaches_at_most_one_more_grid_point_per_step():
 
 D_MAX = 4.660e-4
 
-def letd(w):                       # the published LETd formula, written out independently of the notebook
+def letd(w):                       # the published LETd formula, written out independently of paper.py
     return D_MAX * w**0.004569 / (w**0.004569 + 12930 * (1 - w)**1.505)
 
-def notebook_D_w(w, **settings):
-    """The notebook's D_w with some parameter-cell values temporarily changed."""
-    saved = {k: ns[k] for k in settings}
-    ns.update(settings)
-    try:
-        return ns["D_w"](np.asarray(w, dtype=float))
-    finally:
-        ns.update(saved)
+def D_of(w, model, **kw):
+    return Diffusivity(model, **kw)(np.asarray(w, dtype=float))
 
 def test_letd_matches_the_published_formula():
-    assert notebook_D_w(0.0, diffusivity="LETd") == 0.0
-    assert notebook_D_w(1.0, diffusivity="LETd") == D_MAX
+    assert D_of(0.0, "LETd") == 0.0
+    assert D_of(1.0, "LETd") == D_MAX
     w = np.array([1e-6, 0.1, 0.5, 0.9, 0.99, 0.999])
-    assert np.allclose(notebook_D_w(w, diffusivity="LETd"), letd(w), rtol=1e-12, atol=0)
-    D = notebook_D_w(np.linspace(0, 1, 1001), diffusivity="LETd")
+    assert np.allclose(D_of(w, "LETd"), letd(w), rtol=1e-12, atol=0)
+    D = D_of(np.linspace(0, 1, 1001), "LETd")
     assert np.all(np.diff(D) > 0)                                   # wetter paper always conducts better
 
 def test_D_w_is_finite_just_outside_0_1_for_both_models():
     w = np.array([-1e-17, 0.0, 0.25, 1.0, 1.0 + 1e-15])               # rounding errors either side of [0, 1]
-    for settings in ({"diffusivity": "LETd"}, {"diffusivity": "power", "m": 0.5}, {"diffusivity": "power", "m": 1}):
-        D = notebook_D_w(w, **settings)
+    for settings in ({"model": "LETd"}, {"model": "power", "m": 0.5}, {"model": "power", "m": 1}):
+        D = D_of(w, **settings)
         assert np.all(np.isfinite(D)) and np.all(D >= 0), settings
         assert D[-1] == D[-2], settings                              # just above 1 counts as saturated
 
-def test_unknown_diffusivity_name_raises():
+def test_power_law_uses_D0_and_m():
+    w = np.array([0.0, 0.25, 0.5, 1.0])
+    assert np.allclose(D_of(w, "power", D0=3e-5, m=2), 3e-5 * w**2, rtol=1e-15, atol=0)
+    assert np.allclose(D_of(w, "power", D0=3e-5, m=0), 3e-5, rtol=1e-15, atol=0)
+
+def test_unknown_diffusivity_name_raises_when_made():
     try:
-        notebook_D_w(0.5, diffusivity="letd")
+        Diffusivity("letd")
     except ValueError as e:
         assert "LETd" in str(e)
     else:
@@ -112,8 +103,7 @@ def test_letd_drop_conserves_water_and_stays_in_its_starting_range():
     N, dt, T = 32, 0.1, 20.0
     x, h, X, Y = make_grid(N)
     w0 = np.maximum(0, 1 - ((X - .5)**2 + (Y - .5)**2) / 0.15**2)
-    D = lambda w: notebook_D_w(w, diffusivity="LETd")
-    run = simulate({"w": w0}, make_stepper(N, dt, D, 0.05), dt, T)
+    run = simulate({"w": w0}, make_stepper(N, dt, Diffusivity("LETd"), 0.05), dt, T)
     W, A = run.frames["w"], cell_areas(N)
     M = np.array([np.sum(A * w) for w in W])
     print(f"    LETd: mass drift {np.abs(M / M[0] - 1).max():.1e}, w in [{W.min():.1e}, {W.max():.4f}], "
@@ -142,6 +132,29 @@ def test_second_order_in_dt_on_a_smooth_case():
     orders = np.log2(np.array(errs[:-1]) / np.array(errs[1:]))
     print(f"    errors {['%.2e' % e for e in errs]}, observed orders {np.round(orders, 2)}")
     assert np.all((1.8 < orders) & (orders < 2.2))
+
+def test_labels_and_gif_names_say_which_model():
+    assert Diffusivity("LETd").label == "LETd (Whatman No. 1)"
+    assert Diffusivity("power", D0=2.5e-5, m=1).label == "D_w = 2.5e-05 w^1 m²/s"
+    assert gif_name("water_drop", Diffusivity("LETd"), 0.05, 64, 0.1, 600.0) == "water_drop_LETd_sheet5cm_N64_dt0.1_T600.gif"
+    assert (gif_name("three_dyes", Diffusivity("power", D0=2.5e-5, m=2), 0.05, 128, 0.0625, 50.0)
+            == "three_dyes_power_D02.5e-05_m2_sheet5cm_N128_dt0.0625_T50.gif")
+
+def test_report_gives_model_sheet_water_and_wet_area():
+    N, dt, T = 16, 0.5, 2.0
+    x, h, X, Y = make_grid(N)
+    w0 = np.maximum(0, 1 - ((X - .5)**2 + (Y - .5)**2) / 0.3**2)
+    run = simulate({"w": w0}, make_stepper(N, dt, Diffusivity("LETd"), 0.05), dt, T)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        report(run, Diffusivity("LETd"), 0.05, dt)
+    text = out.getvalue()
+    print("    " + text.replace("\n", "\n    ").rstrip())
+    assert text.startswith(f"LETd (Whatman No. 1) on a 5 cm sheet: 4 steps (N = 16, dt = 0.5 s)")
+    assert f"total water: {total_water(w0):.6g} at t = 0" in text
+    wet = np.sum(cell_areas(N)[w0 > 1e-3]) * 5**2                      # cm^2 on a 5 cm sheet
+    assert f"wet area (w > 0.001): {wet:.2f} cm² at t = 0" in text
+    assert "w stayed within [" in text
 
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
