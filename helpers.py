@@ -71,9 +71,12 @@ class Panels:
         "gamma":   colour stretch, as above
         "outline": (field, value): draw a line on the picture where that field equals the value
     The slice plot of a mix has one line per dye, in (a darker shade of) its colour.
+
+    only = [panel, ...] draws just those panels (a field's name, or a mix's style name); size is the height
+    of the figure in inches.
     """
 
-    def __init__(self, fields, t=0.0, clims=None, style=None, slice_y=None):
+    def __init__(self, fields, t=0.0, clims=None, style=None, slice_y=None, only=None, size=4.0):
         style = style or {}
         self.mixes = {name: look for name, look in style.items() if "mix" in look}
         mixed = {}
@@ -88,13 +91,19 @@ class Panels:
             panel = mixed.get(field, field)
             if panel not in self.names:
                 self.names.append(panel)
+        if only is not None:
+            unknown = [name for name in only if name not in self.names]
+            if unknown:
+                raise ValueError(f"no panel called {unknown}; the panels are {self.names}")
+            self.names = [name for name in self.names if name in only]
         self.edge_levels = {name: style.get(name, {}).get("edge") for name in self.names}
         self.edges = {name: None for name in self.names}           # the current edge line of each field
         self.outlines = {name: None for name in self.mixes}         # the current outline of each mix
         self.slice_y = slice_y
         per_field = 1 if slice_y is None else 2
+        width = sum((1.0 if name in self.mixes else 1.125) + (1.125 if slice_y is not None else 0) for name in self.names)
         self.fig, axes = plt.subplots(1, per_field * len(self.names), squeeze=False, constrained_layout=True,
-                                      figsize=(4.5 * per_field * len(self.names), 4))
+                                      figsize=(size * width, size))    # a map with a colour bar is 1.125 times as wide
         axes = axes[0]
         n = _square(fields[next(iter(fields))]).shape[0]
         self.x = np.linspace(0, 1, n)
@@ -127,7 +136,8 @@ class Panels:
 
     def _add_mix(self, name, ax, lax):
         look = self.mixes[name]
-        self.maps[name] = ax.imshow(np.ones((len(self.x), len(self.x), 3)), origin="lower", extent=[0, 1, 0, 1])
+        self.maps[name] = ax.imshow(np.ones((len(self.x), len(self.x), 3)), origin="lower", extent=[0, 1, 0, 1],
+                                    interpolation="bilinear")    # smooth between grid points, like paper
         ax.set_xlabel("$x$"); ax.set_ylabel("$y$")
         self.map_axes[name] = ax
         if lax is not None:
@@ -242,11 +252,12 @@ class Run:
         rescale = self.rescale_colors if rescale_colors is None else rescale_colors
         plot_fields(fields, tk, None if rescale else field_limits(self.frames), self.style, self.slice_y)
 
-    def save_gif(self, filename="movie.gif", fps=10):
-        """One GIF frame per kept frame, drawn exactly like plot()."""
+    def save_gif(self, filename="movie.gif", fps=10, only=None, slices=True, size=4.0):
+        """One GIF frame per kept frame, drawn like plot().  only = [panel, ...] keeps just those panels,
+        slices=False leaves out the slice plots, and size is the picture's height in inches (100 pixels each)."""
         clims = self.clims
         first, t0 = self.at(self.times[0])
-        panels = Panels(first, t0, clims, self.style, self.slice_y)
+        panels = Panels(first, t0, clims, self.style, self.slice_y if slices else None, only, size)
 
         def update(k):
             panels.show({name: fr[k] for name, fr in self.frames.items()}, self.times[k], clims)

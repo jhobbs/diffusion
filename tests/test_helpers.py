@@ -121,6 +121,8 @@ def test_mix_draws_the_dyes_as_one_picture_of_the_paper():
     both = (X < 0.5) & (Y < 0.25)
     assert np.allclose(rgb[both], [0.0, 1.0, 0.0])                      # cyan over yellow: green, like inks
     assert len(p.lines["dyes"]) == 2                                    # one slice line per dye
+    assert p.maps["dyes"].get_interpolation() == "bilinear"            # smooth like paper, not blocks of grid cells
+    assert p.maps["w"].get_interpolation() != "bilinear"               # the field maps keep showing the grid
 
 def test_mix_scale_gamma_and_rescale():
     fields, style, X, Y = dyed_paper()
@@ -165,6 +167,28 @@ def test_gif_and_plot_with_a_mix():
     path = os.path.join(tempfile.mkdtemp(), "t.gif")
     run.save_gif(path)
     assert Image.open(path).n_frames == len(run.times) == 5
+
+def test_gif_can_show_just_one_panel_bigger():
+    from PIL import Image
+    fields, style, X, Y = dyed_paper()
+    style["dyes"]["outline"] = ("w", 0.3)
+    run = simulate(fields, lambda f: {k: 0.8 * v for k, v in f.items()}, dt=1.0, T=4.0, slice_y=0.1, style=style)
+    path = os.path.join(tempfile.mkdtemp(), "t.gif")
+    run.save_gif(path, only=["dyes"], slices=False, size=6)
+    im = Image.open(path)
+    assert im.n_frames == len(run.times) == 5
+    assert im.size == (600, 600)                       # one square panel, 6 inches at 100 dpi, nothing else
+
+def test_panels_only_draws_the_named_panels():
+    fields, style, X, Y = dyed_paper()
+    p = Panels(fields, style=style, slice_y=0.1, only=["w"])
+    assert list(p.maps) == ["w"] and list(p.lines) == ["w"]
+    try:
+        Panels(fields, style=style, only=["paper"])
+    except ValueError as e:
+        assert "paper" in str(e) and "dyes" in str(e)
+    else:
+        raise AssertionError("an unknown panel name must say what the panels are")
 
 if __name__ == "__main__":
     import io, contextlib

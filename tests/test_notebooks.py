@@ -46,8 +46,10 @@ def test_three_dyes_starts_with_three_equal_bumps_on_an_equilateral_triangle():
     assert np.allclose(np.linalg.norm(B - c, axis=1), ns["distance"], rtol=1e-12)
     w0, X, Y, h = ns["w0"], ns["X"], ns["Y"], ns["h"]
     assert w0.min() >= 0 and w0.max() <= 1
+    from scipy.ndimage import label, center_of_mass
     tops = (w0 == maximum_filter(w0, size=3)) & (w0 > 0.5 * ns["peak"])
-    found = np.c_[X[tops], Y[tops]]
+    groups, n = label(tops, np.ones((3, 3)))          # a bump between grid points has two equal tops side by side
+    found = np.array([(np.mean(X[groups == k]), np.mean(Y[groups == k])) for k in range(1, n + 1)])
     print(f"    bumps at {np.round(B, 3).tolist()}, peaks found at {np.round(found, 3).tolist()}")
     assert len(found) == 3                                            # three separate bumps ...
     for b in B:
