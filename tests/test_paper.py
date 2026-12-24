@@ -7,6 +7,7 @@ repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, repo)
 from helpers import simulate, make_grid
 from paper import Diffusivity, assemble, make_stepper, cell_areas, total_water, report, gif_name, dye_matrix
+import paper
 
 def neumann_S(N):
     h = 1 / (N - 1)
@@ -380,6 +381,37 @@ def test_report_says_how_the_steps_were_split():
         report(run, D, 0.05, dt, step)
     text = out.getvalue()
     assert f"{step.info['substeps']} adaptive steps" in text and "tol = 0.001" in text, text
+
+# --- shared pieces of the notebooks: the drop, and an ink's effect on diffusion
+
+def test_dome_is_peak_at_its_centre_and_dry_from_its_radius_out():
+    x, h, X, Y = make_grid(41)
+    w = paper.dome(X, Y, 0.5, 0.25, 0.2, peak=0.8)
+    r2 = (X - 0.5)**2 + (Y - 0.25)**2
+    assert np.array_equal(w, 0.8 * np.maximum(0.0, 1 - r2 / 0.2**2))
+    assert w[20, 10] == 0.8 and w[r2 >= 0.2**2].max() == 0.0 and w.min() == 0.0
+    assert np.array_equal(paper.dome(X, Y, 0.5, 0.25, 0.2), w / 0.8 * 1.0) or np.allclose(paper.dome(X, Y, 0.5, 0.25, 0.2), w / 0.8, rtol=1e-15)
+
+def test_pore_diffusivity_is_millington_quirk_slowed_by_the_inks_viscosity():
+    w = np.array([0.0, 0.25, 1.0])
+    c = {"a": np.array([0.0, 0.5, 1.0]), "b": np.array([0.0, 0.5, 0.5])}
+    D = paper.pore_diffusivity(4e-10, porosity=0.68)
+    assert paper._takes_dyes(D)
+    assert np.allclose(D(w, c), 4e-10 * 0.68**(1 / 3) * w**(7 / 3), rtol=1e-14)
+    thick = paper.pore_diffusivity(4e-10, porosity=0.68, thicken=0.2)
+    assert np.allclose(thick(w, c), D(w, c) / (1 + 0.2 * (c["a"] + c["b"])), rtol=1e-14)
+
+def test_thickened_water_is_slower_by_the_inks_viscosity_and_keeps_the_papers_name():
+    D = Diffusivity("LETd")
+    thick = paper.thickened(D, 0.2)
+    w = np.array([0.1, 0.5, 0.99])
+    c = {"a": np.array([0.0, 0.5, 1.0]), "b": np.array([0.0, 0.5, 0.5])}
+    assert paper._takes_dyes(thick)
+    assert np.allclose(thick(w, c), D(w) / (1 + 0.2 * (c["a"] + c["b"])), rtol=1e-14)
+    assert "LETd" in thick.label and "0.2" in thick.label and thick.tag.startswith("LETd")
+    assert gif_name("x", thick, 0.05, 8, 1, 2).startswith("x_LETd")
+    plain = paper.thickened(D, 0.0)
+    assert np.array_equal(plain(w, c), D(w))
 
 # --- the couplings between species: shared binding sites, diffusivities that depend on the dyes, dye feedback on
 # --- the water, and cross-diffusion (one species pushed along by another's gradient)

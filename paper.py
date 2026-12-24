@@ -50,6 +50,46 @@ class Diffusivity:
         return f"Diffusivity({self.model!r})" if self.model == "LETd" else f"Diffusivity('power', D0={self.D0:g}, m={self.m:g})"
 
 
+def dome(X, Y, x0, y0, radius, peak=1.0):
+    """A drop on the grid X, Y (from helpers.make_grid): w = peak at (x0, y0), falling as 1 - r^2 / radius^2 to
+    exactly 0 (dry paper) from the radius outwards."""
+    return peak * np.maximum(0.0, 1 - ((X - x0)**2 + (Y - y0)**2) / radius**2)
+
+
+def _viscosity(c, thicken):
+    """An ink's viscosity relative to water's: 1 + thicken * (the dyes' concentrations added up)."""
+    return 1 + thicken * sum(c.values())
+
+
+def pore_diffusivity(D_open, porosity, thicken=0.0):
+    """A dye's diffusivity D_d(w, c) in the water in paper's pores, from its diffusivity D_open in open water:
+    D_open porosity^(1/3) w^(7/3)  (the Millington-Quirk tortuosity: the fuller the pores, the straighter the way),
+    divided by the ink's viscosity 1 + thicken * (sum of the dyes' concentrations)  (Stokes-Einstein)."""
+    def D_d(w, c):
+        D = D_open * porosity**(1 / 3) * w**(7 / 3)
+        return D / _viscosity(c, thicken) if thicken else D
+    return D_d
+
+
+class thickened:
+    """The water's diffusivity D_w(w, c) when its dyes make it more viscous: D_w(w) / (1 + thicken * (sum of the
+    dyes' concentrations)), since capillary flow goes as 1 / viscosity.  D_w is the paper's diffusivity for clean water."""
+
+    def __init__(self, D_w, thicken):
+        self.D_w, self.thicken = D_w, thicken
+
+    def __call__(self, w, c):
+        return self.D_w(w) / _viscosity(c, self.thicken) if self.thicken else self.D_w(w)
+
+    @property
+    def label(self):
+        return f"{getattr(self.D_w, 'label', 'D_w')}, ink thickening {self.thicken:g}"
+
+    @property
+    def tag(self):
+        return f"{getattr(self.D_w, 'tag', 'custom')}_thick{self.thicken:g}"
+
+
 def cell_areas(N):
     """Area of paper each grid point owns, in units of the sheet's area: h^2 inside, half that on an edge,
     a quarter at a corner."""

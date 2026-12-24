@@ -17,7 +17,7 @@ def load(notebook, **change):
     ns, changed = {}, set()
     for c in nb["cells"]:
         s = "".join(c["source"])
-        if c["cell_type"] != "code" or "= simulate(" in s or "run.save_" in s or "run.plot(" in s or s.startswith("compare("):
+        if c["cell_type"] != "code" or "= simulate(" in s or "run.save_" in s or "run.plot(" in s or "run.at(" in s or s.startswith("compare("):
             continue
         for name, value in change.items():
             s, n = re.subn(rf"^{name}\s*=[^=].*$", f"{name} = {value!r}", s, flags=re.M)
@@ -103,6 +103,42 @@ def test_three_dyes_fields_fit_the_stepper_and_the_picture():
     assert set(out) == set(ns["fields0"])
     mix = ns["style"]["dyes"]["mix"]
     assert {f for parts in mix.values() for f in parts} == set(ns["fields0"]) - {"w"}   # the picture shows all the dye
+
+def test_mixed_drop_starts_with_one_evenly_mixed_dome_in_the_middle():
+    from helpers import make_grid
+    ns = load("mixed drop.ipynb")
+    check_uses_the_shared_solver(ns)
+    N, f = ns["N"], ns["fields0"]
+    x, h, X, Y = make_grid(N)
+    assert ns["drop"] == (0.5, 0.5)
+    assert np.array_equal(f["w"], paper.dome(X, Y, 0.5, 0.5, ns["radius"], ns["peak"]))
+    assert np.allclose(f["w"], f["w"][::-1, :]) and np.allclose(f["w"], f["w"].T)          # centred
+    assert abs(sum(ns["mix"].values()) - 1) < 1e-12 and set(ns["mix"]) == set(ns["dyes"])
+    for name, share in ns["mix"].items():                         # the same concentration in all of the drop's water
+        assert np.array_equal(f[name], share * f["w"]) and not f[name + " bound"].any()
+    assert np.allclose(sum(f[name] for name in ns["dyes"]), f["w"], rtol=1e-14, atol=0)
+
+
+def test_mixed_drop_separates_the_dyes_in_the_order_of_their_binding():
+    # on a small grid: the weaker a dye binds, the further out it gets, and everything is conserved
+    from helpers import simulate
+    ns = load("mixed drop.ipynb", N=48, T=120.0)
+    N, f0, dyes = ns["N"], ns["fields0"], ns["dyes"]
+    step = paper.make_stepper(N, ns["dt"], paper.thickened(ns["D_w"], ns["thicken"]), ns["sheet"], dyes, tol=ns["tol"], sites=ns["sites"])
+    f = simulate(f0, step, ns["dt"], ns["T"]).final
+    for name in dyes:
+        total = f[name] + f[name + " bound"]
+        assert abs(paper.total_water(total) / paper.total_water(f0[name]) - 1) < 1e-12 and min(f[name].min(), f[name + " bound"].min()) >= -1e-15
+    assert abs(paper.total_water(f["w"]) / paper.total_water(f0["w"]) - 1) < 1e-12
+    assert sum(f[name + " bound"] for name in dyes).max() <= ns["sites"] * (1 + 1e-12)
+    x, h, X, Y = __import__("helpers").make_grid(N)
+    r2 = (X - 0.5)**2 + (Y - 0.5)**2
+    spread = {name: np.sum(paper.cell_areas(N) * (f[name] + f[name + " bound"]) * r2) / paper.total_water(f[name] + f[name + " bound"]) for name in dyes}
+    K = {name: p["k_a"] / p["k_r"] for name, p in dyes.items()}
+    by_binding = sorted(dyes, key=lambda name: K[name])           # weakest binder first
+    print("    mean square distance from the centre: " + ", ".join(f"{name} (K = {K[name]:g}) {spread[name]:.4f}" for name in by_binding))
+    assert all(spread[a] > 1.05 * spread[b] for a, b in zip(by_binding, by_binding[1:]))
+
 
 def test_dye_effects_runs_every_mechanism_and_each_one_changes_the_picture():
     # the notebook's cases, on a small grid for a short time: each must run on the shared solver, keep the water and
