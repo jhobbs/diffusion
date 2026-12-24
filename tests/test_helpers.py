@@ -3,6 +3,7 @@ import os, sys, warnings, tempfile
 import numpy as np, matplotlib
 matplotlib.use("Agg")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
+import matplotlib.pyplot as plt
 from helpers import make_grid, field_limits, Panels, simulate, plot_fields, PAPER
 
 def add_one_in_place(f):                   # a careless step: modifies its input
@@ -178,6 +179,62 @@ def test_gif_can_show_just_one_panel_bigger():
     im = Image.open(path)
     assert im.n_frames == len(run.times) == 5
     assert im.size == (600, 600)                       # one square panel, 6 inches at 100 dpi, nothing else
+
+def drawn_frames(run, **how):
+    """Every kept frame as the pixels matplotlib draws for it, shape (frames, height, width, 3)."""
+    panels = Panels({n: f[0] for n, f in run.frames.items()}, run.times[0], run.clims, run.style,
+                    run.slice_y if how.get("slices", True) else None, how.get("only"), how.get("size", 4.0))
+    out = []
+    for k, t in enumerate(run.times):
+        panels.show({n: f[k] for n, f in run.frames.items()}, t, run.clims)
+        panels.fig.canvas.draw()
+        out.append(np.asarray(panels.fig.canvas.buffer_rgba())[..., :3].copy())
+    plt.close(panels.fig)
+    return np.array(out)
+
+def movie_run():
+    fields, style, X, Y = dyed_paper()
+    style["dyes"]["outline"] = ("w", 0.3)
+    return simulate(fields, lambda f: {k: 0.8 * v for k, v in f.items()}, dt=1.0, T=4.0, slice_y=0.1, style=style)
+
+def test_movies_keep_every_pixel_exactly_as_drawn():
+    from PIL import Image
+    run = movie_run()
+    how = dict(only=["dyes"], slices=False, size=3)
+    want = drawn_frames(run, **how)
+    assert len(np.unique(want[0].reshape(-1, 3), axis=0)) > 256        # more colours than a GIF can hold
+    for ext in (".png", ".webp"):
+        path = os.path.join(tempfile.mkdtemp(), "t" + ext)
+        run.save_movie(path, fps=5, **how)
+        im = Image.open(path)
+        assert im.n_frames == len(run.times) == 5, ext
+        got = []
+        for k in range(im.n_frames):
+            im.seek(k); got.append(np.asarray(im.convert("RGB")))
+        assert np.array_equal(np.array(got), want), ext
+        if ext == ".png":
+            assert im.info["duration"] == 200                           # 5 frames a second
+
+def test_video_movies_are_lossless_too():
+    import shutil, subprocess
+    if not shutil.which("ffmpeg"):
+        print("    (no ffmpeg here: skipped)"); return
+    run = movie_run()
+    want = drawn_frames(run, only=["dyes"], slices=False, size=3)
+    for ext in (".mp4", ".mkv"):
+        path = os.path.join(tempfile.mkdtemp(), "t" + ext)
+        run.save_movie(path, only=["dyes"], slices=False, size=3)
+        raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                             capture_output=True).stdout
+        assert np.array_equal(np.frombuffer(raw, np.uint8).reshape(want.shape), want), ext
+
+def test_movie_format_must_be_one_it_can_write():
+    try:
+        movie_run().save_movie(os.path.join(tempfile.mkdtemp(), "t.avi"))
+    except ValueError as e:
+        assert ".png" in str(e) and ".avi" in str(e)
+    else:
+        raise AssertionError("an unknown movie format must be refused")
 
 def test_panels_only_draws_the_named_panels():
     fields, style, X, Y = dyed_paper()

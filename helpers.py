@@ -8,9 +8,11 @@ shape (N, N), indexed [i, j] for (x_i, y_j), or be flattened to length N*N in th
     plot_fields({"w": w0})                   # a picture before any run
     run.plot()                               # final state
     run.plot(1000)                           # the kept frame closest to t = 1000
-    run.save_gif("drop.gif")
+    run.save_gif("drop.gif")                 # small, but a GIF holds only 256 colours per frame
+    run.save_movie("drop.png")               # every pixel exactly as drawn (animated PNG; also .webp, .mp4, .mkv)
     run.frames["w"]                          # every kept frame, shape (n_frames, N, N)
 """
+import os, shutil, subprocess
 from time import perf_counter
 
 import numpy as np
@@ -266,6 +268,50 @@ class Run:
 
         FuncAnimation(panels.fig, update, frames=len(self.times)).save(filename, writer=PillowWriter(fps=fps))
         plt.close(panels.fig)
+        print(f"saved {len(self.times)} frames to {filename}")
+
+
+    def save_movie(self, filename, fps=10, only=None, slices=True, size=4.0):
+        """Like save_gif, but lossless: every pixel is saved exactly as drawn (a GIF has only 256 colours per
+        frame, which bands smooth colours).  The file's extension picks the format:
+            .png   animated PNG: plays in browsers and in JupyterLab (some image viewers show only the first frame)
+            .webp  the same, in a smaller file
+            .mp4   H.264 video kept in RGB, for video players such as mpv and VLC (needs ffmpeg; browsers may refuse it)
+            .mkv   FFV1 video, likewise"""
+        ext = os.path.splitext(filename)[1].lower()
+        if ext not in (".png", ".webp", ".mp4", ".mkv"):
+            raise ValueError(f"cannot write a {ext or 'no-extension'} movie: use .png, .webp, .mp4 or .mkv (or save_gif for a GIF)")
+        clims = self.clims
+        first, t0 = self.at(self.times[0])
+        panels = Panels(first, t0, clims, self.style, self.slice_y if slices else None, only, size)
+
+        def drawn():                                      # each kept frame as the pixels on the canvas
+            for k, t in enumerate(self.times):
+                panels.show({name: fr[k] for name, fr in self.frames.items()}, t, clims)
+                panels.fig.canvas.draw()
+                yield np.asarray(panels.fig.canvas.buffer_rgba())[..., :3].copy()
+
+        try:
+            if ext in (".png", ".webp"):
+                from PIL import Image
+                images = [Image.fromarray(frame) for frame in drawn()]
+                options = {"lossless": True} if ext == ".webp" else {}
+                images[0].save(filename, save_all=True, append_images=images[1:], duration=round(1000 / fps), loop=0, **options)
+            else:
+                if not shutil.which("ffmpeg"):
+                    raise RuntimeError(f"{ext} movies need ffmpeg, which isn't installed here: use .png or .webp")
+                width, height = panels.fig.canvas.get_width_height()
+                codec = ["-c:v", "libx264rgb", "-crf", "0", "-pix_fmt", "rgb24"] if ext == ".mp4" else ["-c:v", "ffv1", "-pix_fmt", "bgr0"]
+                ffmpeg = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                                           "-s", f"{width}x{height}", "-r", str(fps), "-i", "-", *codec, filename],
+                                          stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+                for frame in drawn():
+                    ffmpeg.stdin.write(frame.tobytes())
+                _, complaint = ffmpeg.communicate()
+                if ffmpeg.returncode:
+                    raise RuntimeError(f"ffmpeg could not write {filename}: {complaint.decode()[-500:]}")
+        finally:
+            plt.close(panels.fig)
         print(f"saved {len(self.times)} frames to {filename}")
 
 

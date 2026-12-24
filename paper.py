@@ -255,6 +255,6 @@ def report(run, D_w, sheet, dt, step=None):
               f"bound at the end {total_water(s[-1]) / D1:.0%}; smallest value {min(d.min(), s.min()):.2g}")
 
 
-def gif_name(prefix, D_w, sheet, N, dt, T):
-    """e.g. water_drop_LETd_sheet5cm_N64_dt0.1_T600.gif"""
-    return f"{prefix}_{getattr(D_w, 'tag', 'custom')}_sheet{100 * sheet:g}cm_N{N}_dt{dt:g}_T{T:g}.gif"
+def gif_name(prefix, D_w, sheet, N, dt, T, ext="gif"):
+    """e.g. water_drop_LETd_sheet5cm_N64_dt0.1_T600.gif (ext="png" for a lossless movie, see helpers.Run.save_movie)"""
+    return f"{prefix}_{getattr(D_w, 'tag', 'custom')}_sheet{100 * sheet:g}cm_N{N}_dt{dt:g}_T{T:g}.{ext}"

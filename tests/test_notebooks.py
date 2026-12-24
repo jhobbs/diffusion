@@ -9,15 +9,21 @@ sys.path.insert(0, repo)
 import paper
 
 
-def load(notebook):
-    """Run a notebook's code cells, except the run / GIF / look-around cells, and return its variables."""
+def load(notebook, **change):
+    """Run a notebook's code cells, except the run / movie / look-around cells, and return its variables.
+    change = {name: value} replaces the notebook's own setting of that name (a line `name = ...`), e.g. N=64."""
+    import re
     nb = json.load(open(os.path.join(repo, notebook)))
-    ns = {}
+    ns, changed = {}, set()
     for c in nb["cells"]:
         s = "".join(c["source"])
-        if c["cell_type"] != "code" or "= simulate(" in s or "run.save_gif(" in s or "run.plot(" in s:
+        if c["cell_type"] != "code" or "= simulate(" in s or "run.save_" in s or "run.plot(" in s:
             continue
+        for name, value in change.items():
+            s, n = re.subn(rf"^{name}\s*=[^=].*$", f"{name} = {value!r}", s, flags=re.M)
+            changed |= {name} if n else set()
         exec("\n".join(l for l in s.splitlines() if not l.lstrip().startswith("%")), ns)
+    assert changed == set(change), f"{notebook} has no setting for {set(change) - changed}"
     return ns
 
 
@@ -73,7 +79,7 @@ def test_three_dyes_each_bump_carries_its_own_dye():
 
 def test_three_dyes_fields_fit_the_stepper_and_the_picture():
     ns = load("three dyes.ipynb")
-    step = paper.make_stepper(ns["N"], ns["dt"], ns["D_w"], ns["sheet"], ns["dyes"])
+    step = paper.make_stepper(ns["N"], ns["dt"], ns["D_w"], ns["sheet"], ns["dyes"], tol=ns["tol"])   # as the notebook runs it
     out = step(ns["fields0"])
     assert set(out) == set(ns["fields0"])
     mix = ns["style"]["dyes"]["mix"]

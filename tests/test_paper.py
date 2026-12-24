@@ -133,6 +133,9 @@ def test_second_order_in_dt_on_a_smooth_case():
     print(f"    errors {['%.2e' % e for e in errs]}, observed orders {np.round(orders, 2)}")
     assert np.all((1.8 < orders) & (orders < 2.2))
 
+def test_movie_names_can_have_another_extension():
+    assert gif_name("three_dyes", Diffusivity("LETd"), 0.05, 256, 4.5, 450.0, "png") == "three_dyes_LETd_sheet5cm_N256_dt4.5_T450.png"
+
 def test_labels_and_gif_names_say_which_model():
     assert Diffusivity("LETd").label == "LETd (Whatman No. 1)"
     assert Diffusivity("power", D0=2.5e-5, m=1).label == "D_w = 2.5e-05 w^1 m²/s"

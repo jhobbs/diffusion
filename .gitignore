@@ -2,3 +2,7 @@ __pycache__/
 .ipynb_checkpoints/
 *.gif
 .virtual_documents/
+*.webp
+*.mp4
+*.mkv
+*_T*.png
