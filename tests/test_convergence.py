@@ -2,13 +2,13 @@
 (about two minutes; `python tests/convergence.py` prints the full tables instead)."""
 import os, sys, numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from convergence import CASES, Case, time_study, space_study, last_order, orders, sizes, solve
+from convergence import CASES, Case, time_study, space_study, tol_study, last_order, orders, sizes, solve
 
 _studies = {}
 def study(case, kind):                                      # each study is run once and shared by the checks below
     key = (case.name, kind)
     if key not in _studies:
-        _studies[key] = (time_study if kind == "time" else space_study)(case)
+        _studies[key] = {"time": time_study, "space": space_study, "tol": tol_study}[kind](case)
     return _studies[key]
 
 def check(case, kind):
@@ -25,7 +25,7 @@ def check(case, kind):
         errs = [row[1][name][1] for row in rows]
         assert all(b < a for a, b in zip(errs, errs[1:])), f"{case.name}: {name} does not keep improving in {kind}: {errs}"
 
-for _case in CASES:                                          # test_<case>_in_time and test_<case>_in_space
+for _case in CASES:                                          # test_<case>_in_time, _in_space and _in_tol (adaptive steps)
     for _kind in _case.expect:
         globals()[f"test_{_case.name.replace(' ', '_')}_in_{_kind}"] = lambda case=_case, kind=_kind: check(case, kind)
 

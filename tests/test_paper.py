@@ -300,6 +300,84 @@ def test_report_includes_each_dye():
     for n in d0:
         assert f"dye {n}: {total_water(d0[n]):.6g} at t = 0" in text, text
 
+# --- adaptive steps: make_stepper(..., tol=...) ----------------------------------------------------------------
+
+def test_with_a_tol_each_call_still_advances_exactly_dt():
+    # constant D: every substep is an exact exponential, so however dt is split the answer must be the exact one at T
+    N, D0, dt, T = 24, 0.01, 2.0, 50.0
+    x, h, X, Y = make_grid(N)
+    w0 = np.maximum(0, 1 - ((X - .5)**2 + (Y - .5)**2) / 0.1**2)
+    step = make_stepper(N, dt, lambda w: D0 + 0 * w, tol=1e-4)
+    run = simulate({"w": w0}, step, dt, T)
+    lam, V = np.linalg.eig(neumann_S(N).toarray()); lam, V = lam.real, V.real; Vi = np.linalg.inv(V)
+    exact = V @ (np.exp(T * D0 * (lam[:, None] + lam[None, :])) * (Vi @ w0 @ Vi.T)) @ V.T
+    err = np.abs(run.final["w"] - exact).max()
+    print(f"    {step.info['substeps']} substeps for {run.n_steps} steps, vs exact: {err:.1e}")
+    assert step.info["substeps"] > run.n_steps                          # it did split
+    assert err < 1e-10
+
+def test_with_a_tol_every_accepted_substep_meets_it_and_small_steps_come_first():
+    N, dt, T, tol = 32, 1.0, 10.0, 1e-3
+    w0, d0 = three_drops(N)
+    step = make_stepper(N, dt, Diffusivity("LETd"), 0.05, {n: {} for n in d0}, tol=tol)
+    simulate({"w": w0, **d0}, step, dt, T)
+    info = step.info
+    print(f"    {info}")
+    assert 0 < info["worst"] <= tol
+    assert info["smallest"] < 0.05 * dt and info["largest"] == dt        # short steps for the soaked start, then full ones
+    assert info["retried"] < info["substeps"]
+
+def test_without_a_tol_one_call_is_one_step():
+    N, dt = 16, 0.5
+    w0, d0 = three_drops(N)
+    step = make_stepper(N, dt, Diffusivity("LETd"), 0.05)
+    simulate({"w": w0}, step, dt, 5.0)
+    assert step.info["substeps"] == 10 and step.info["retried"] == 0 and step.info["smallest"] == step.info["largest"] == dt
+
+def test_adaptive_steps_conserve_water_and_dye_and_keep_them_nonnegative():
+    N, dt, T = 32, 2.0, 30.0
+    w0, d0 = three_drops(N)
+    D = Diffusivity("LETd")
+    dyes = {"cyan": {"D_d": 0.0}, "magenta": {"D_d": 5e-10}, "yellow": {"D_d": 5e-10, "k_a": 0.05, "k_r": 0.01}}
+    fields = {"w": w0, **d0, **{f"{n} bound": 0 * w0 for n in d0}}
+    run = simulate(fields, make_stepper(N, dt, D, 0.05, dyes, tol=1e-3), dt, T)
+    W = run.frames["w"]; M = np.array([total_water(w) for w in W])
+    assert np.abs(M / M[0] - 1).max() < 1e-12 and W.min() >= -1e-15 and W.max() <= 1 + 1e-12
+    for n in d0:
+        tot = np.array([total_water(d) + total_water(s) for d, s in zip(run.frames[n], run.frames[f"{n} bound"])])
+        assert np.abs(tot / tot[0] - 1).max() < 1e-12
+        assert run.frames[n].min() >= -1e-15 and run.frames[f"{n} bound"].min() >= -1e-15
+
+def test_adaptive_steps_beat_the_same_number_of_equal_steps():
+    # the saturated start needs tiny steps for an instant and long ones after: spend the steps where they matter
+    N, T = 32, 8.0
+    w0, d0 = three_drops(N)
+    D, dyes, fields = Diffusivity("LETd"), {n: {"D_d": 5e-10} for n in d0}, {"w": w0, **d0}
+    def solve(dt, tol):
+        step = make_stepper(N, dt, D, 0.05, dyes, tol=tol)
+        return simulate(fields, step, dt, T).final, step.info["substeps"]
+    ref, _ = solve(T / 4, 1e-6)
+    adaptive, n = solve(T / 4, 1e-3)
+    equal, _ = solve(T / n, None)
+    err = lambda f: max(np.abs(f[name] - ref[name]).max() for name in f)
+    print(f"    {n} steps: adaptive error {err(adaptive):.1e}, equal steps {err(equal):.1e}")
+    assert err(adaptive) < 0.2 * err(equal)
+    tighter, m = solve(T / 4, 1e-4)
+    print(f"    tol 1e-4: {m} steps, error {err(tighter):.1e}")
+    assert m > n and err(tighter) < 0.5 * err(adaptive)                 # a smaller tol buys accuracy
+
+def test_report_says_how_the_steps_were_split():
+    N, dt, T = 16, 1.0, 4.0
+    w0, d0 = three_drops(N)
+    D = Diffusivity("LETd")
+    step = make_stepper(N, dt, D, 0.05, tol=1e-3)
+    run = simulate({"w": w0}, step, dt, T)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        report(run, D, 0.05, dt, step)
+    text = out.getvalue()
+    assert f"{step.info['substeps']} adaptive steps" in text and "tol = 0.001" in text, text
+
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     failed = 0

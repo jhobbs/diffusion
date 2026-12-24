@@ -124,10 +124,19 @@ def dye_matrix(Dnode, w, h, D_d):
     return off - diags(loss)
 
 
-def make_stepper(N, dt, D_w, sheet=1.0, dyes=None):
-    """Returns step(fields) -> fields for {"w": w}, one step of the extrapolated exponential integrator.
-    sheet is the side of the sheet in the length unit of D_w (m for m^2/s); 1 means a unit square.
-    The stepper remembers the previous step, so make a fresh one for every run.
+def make_stepper(N, dt, D_w, sheet=1.0, dyes=None, tol=None):
+    """Returns step(fields) -> fields for {"w": w}, which advances the fields by dt with the extrapolated
+    exponential integrator.  sheet is the side of the sheet in the length unit of D_w (m for m^2/s); 1 means a
+    unit square.  The stepper remembers the previous step, so make a fresh one for every run.
+
+    tol = None: every call is one step of length dt.  With a tol the step sizes are chosen as it goes (adaptive):
+    each call still advances by exactly dt, but in as many smaller steps as it takes to keep
+        max | w_mid - (w_before + w_after) / 2 |  <=  tol
+    in every one, where w_mid is the water the step assumed for its middle (the method's whole approximation is
+    in that guess, for the water and for the dyes).  A step that misses is retried shorter; the next step's length
+    is chosen from how close this one came (the estimate goes like length^2), growing at most twofold.  The first
+    step tries h^2 / max D_w.  So dt is only the longest step allowed, and tol sets the accuracy: the error falls
+    in proportion to tol, and the number of steps grows like 1 / sqrt(tol).  step.info counts what was done.
 
     dyes = {name: {"D_d": ..., "k_a": ..., "k_r": ...}} also moves dyes with the water (each key optional, default 0):
     fields[name] is the dye dissolved in the water, fields[name + " bound"] the dye stuck to the fibres, both per
@@ -139,7 +148,8 @@ def make_stepper(N, dt, D_w, sheet=1.0, dyes=None):
     dye use different frozen matrices, so evenly dyed water drifts from the water by a time-stepping error (moving
     the water with the dye's matrix instead would remove that, but loses the water step's stability for large dt)."""
     h = sheet / (N - 1)                               # grid spacing in the units of D_w
-    D_prev = w_prev = None
+    D_prev = w_prev = tau_prev = tau_next = None      # the last step's start and length; the length to try next
+    info = {"tol": tol, "substeps": 0, "retried": 0, "smallest": np.inf, "largest": 0.0, "worst": 0.0}
     dyes = {name: {"D_d": 0.0, "k_a": 0.0, "k_r": 0.0, **(params or {})} for name, params in (dyes or {}).items()}
 
     def evolve(D, t, w):                              # e^{t A(D)} w
@@ -149,7 +159,7 @@ def make_stepper(N, dt, D_w, sheet=1.0, dyes=None):
     for name, params in dyes.items():
         groups.setdefault((params["D_d"], params["k_a"], params["k_r"]), []).append(name)
 
-    def move_dyes(names, D_d, k_a, k_r, fields, D_star, w_mid):
+    def move_dyes(names, D_d, k_a, k_r, fields, D_star, w_mid, dt):
         B = dye_matrix(D_star, w_mid, h, D_d)
         d = np.stack([fields[name].ravel() for name in names], axis=1)          # one column per dye
         if k_a == 0 and k_r == 0:                     # nothing binds: the bound dye (if any) stays where it is
@@ -168,34 +178,70 @@ def make_stepper(N, dt, D_w, sheet=1.0, dyes=None):
         out.update({name + " bound": x[N * N:, k].reshape(N, N) for k, name in enumerate(names)})
         return out
 
-    def step(fields):
-        nonlocal D_prev, w_prev
-        w = fields["w"]
-        D_k = D_w(w)
+    def water(w, D_k, tau):
+        """The water after a step of length tau from w (where D_w is D_k), and what the step assumed for its
+        middle: the diffusivities D_star and the water w_mid."""
         if D_prev is None:                            # first step: exponential midpoint
-            w_mid = evolve(D_k, dt / 2, w)
+            w_mid = evolve(D_k, tau / 2, w)
             D_star = D_w(w_mid)
-        else:
-            D_star = np.maximum(0.0, 1.5 * D_k - 0.5 * D_prev)
-            w_mid = np.maximum(0.0, 1.5 * w - 0.5 * w_prev) if dyes else None   # the water halfway through the step
-        D_prev, w_prev = D_k, w
-        out = {"w": evolve(D_star, dt, w)}           # the water's step, exactly as without dyes
-        for (D_d, k_a, k_r), names in groups.items():
-            out.update(move_dyes(names, D_d, k_a, k_r, fields, D_star, w_mid))
-        return out
+        else:                                         # extrapolate from the last step to the middle of this one
+            r = tau / (2 * tau_prev)                  #   (equal steps: r = 1/2, so 1.5 D_k - 0.5 D_prev)
+            D_star = np.maximum(0.0, (1 + r) * D_k - r * D_prev)
+            w_mid = np.maximum(0.0, (1 + r) * w - r * w_prev)
+        return evolve(D_star, tau, w), D_star, w_mid
 
+    def step(fields):
+        nonlocal D_prev, w_prev, tau_prev, tau_next
+        left = dt                                     # how much of dt is still to do
+        while left > 1e-12 * dt:
+            w = fields["w"]
+            D_k = D_w(w)
+            if tol is None:
+                tau = dt
+            else:
+                if tau_next is None:                  # the very first step: one grid diffusion time
+                    tau_next = h**2 / D_k.max() if D_k.max() > 0 else dt
+                tau = left / np.ceil(left / tau_next - 1e-9)     # equal parts of what is left, none longer than tau_next
+            while True:
+                w_new, D_star, w_mid = water(w, D_k, tau)        # the water's step, exactly as without dyes
+                if tol is None:
+                    break
+                miss = np.abs(w_mid - 0.5 * (w + w_new)).max()
+                if miss <= tol or tau <= 1e-9 * dt:
+                    break
+                info["retried"] += 1
+                tau *= max(0.25, 0.8 * np.sqrt(tol / miss))      # the estimate goes like tau^2
+            if tol is not None:
+                tau_next = tau * min(2.0, 0.8 * np.sqrt(tol / max(miss, 1e-300)))
+                info["worst"] = float(max(info["worst"], miss))
+            out = {"w": w_new}
+            for (D_d, k_a, k_r), names in groups.items():
+                out.update(move_dyes(names, D_d, k_a, k_r, fields, D_star, w_mid, tau))
+            D_prev, w_prev, tau_prev = D_k, w, tau
+            info["substeps"] += 1
+            info["smallest"], info["largest"] = float(min(info["smallest"], tau)), float(max(info["largest"], tau))
+            fields, left = out, left - tau
+        return fields
+
+    step.info = info
     return step
 
 
-def report(run, D_w, sheet, dt):
-    """Print what a run did: model, sheet, steps and time, water conservation, wet area, range of w."""
+def report(run, D_w, sheet, dt, step=None):
+    """Print what a run did: model, sheet, steps and time, water conservation, wet area, range of w.
+    Give it the stepper to also say how an adaptive run (one with a tol) chose its steps."""
     W = run.frames["w"]
     N = W.shape[1]
     M0, M1 = total_water(W[0]), total_water(W[-1])
     wet_cm2 = lambda w: np.sum(cell_areas(N)[w > 1e-3]) * (100 * sheet)**2      # area where w > 0.001, cm^2
     label = getattr(D_w, "label", "D_w")
-    print(f"{label} on a {100 * sheet:g} cm sheet: {run.n_steps} steps (N = {N}, dt = {dt:g} s) in {run.elapsed:.1f} s, "
-          f"kept {len(run.times)} frames")
+    info = getattr(step, "info", None)
+    if info and info["tol"] is not None:
+        steps = (f"{info['substeps']} adaptive steps of {info['smallest']:.2g} to {info['largest']:.3g} s "
+                 f"(N = {N}, tol = {info['tol']:g}, {info['retried']} retried)")
+    else:
+        steps = f"{run.n_steps} steps (N = {N}, dt = {dt:g} s)"
+    print(f"{label} on a {100 * sheet:g} cm sheet: {steps} in {run.elapsed:.1f} s, kept {len(run.times)} frames")
     print(f"total water: {M0:.6g} at t = 0, {M1:.6g} at t = {run.times[-1]:g} s (relative change {(M1 - M0) / M0:.1e})")
     print(f"wet area (w > 0.001): {wet_cm2(W[0]):.2f} cm² at t = 0, {wet_cm2(W[-1]):.2f} cm² at t = {run.times[-1]:g} s")
     print(f"w stayed within [{W.min():.3g}, {W.max():.3g}]")

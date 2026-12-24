@@ -12,6 +12,8 @@ Time: the solutions with dt and dt/2 are compared on one grid (no reference run 
 that difference shrinks by 2^p per halving.  Space: the error against the exact answer when there is one, else
 the difference between grids N and 2N - 1 (which share points), compared at the points of the coarsest grid.
 Errors are absolute (every field here is of size 1): "max" is the largest, "L1" the average over the sheet.
+Adaptive steps (make_stepper's tol): the solutions with tol and tol / 4 are compared.  The error should fall in
+proportion to tol while the number of steps only doubles, so that change should shrink 4-fold per row: "order 2".
 Each time table also gives mu = D_max dt / h^2, the step measured in units of the fastest time scale on the grid:
 the step is stable for any mu, but a nonlinear problem only shows its full order once mu is small enough.
 """
@@ -40,21 +42,28 @@ class Case:
     exact: callable = None           # exact(N) -> {field: the PDE's solution at t = T on the grid}
     measure: callable = None         # measure(fields) -> {name: array}, what is compared (default: every field)
     expect: dict = field(default_factory=dict)
-    # expect = {"time": {name: p}, "space": {name: p}}: the order seen in L1 at the finest refinement must be >= p.
-    # "time": "exact" instead: the step is exact in time, so different dt must agree to rounding.
+    tols: tuple = (4e-3, 1e-3, 2.5e-4, 6.25e-5)      # for the adaptive study (on the grid N_time), each a quarter of the last
+    # expect = {"time": {name: p}, "space": {name: p}, "tol": {name: p}}: the order seen in L1 at the finest
+    # refinement must be >= p.  "time": "exact" instead: the step is exact in time, so different dt agree to rounding.
 
 
-def solve(case, N, dt):
-    """The case's fields at t = T, on N x N points with time step dt."""
+def run(case, N, dt, tol=None):
+    """(the case's fields at t = T, the stepper's info), on N x N points with time step dt, or with adaptive steps
+    of at most dt if there is a tol."""
     steps = int(round(case.T / dt))
     assert abs(steps * dt - case.T) < 1e-9 * case.T, f"{case.name}: T = {case.T} is not a whole number of steps of {dt}"
-    step = make_stepper(N, dt, case.D_w, case.sheet, case.dyes)
+    step = make_stepper(N, dt, case.D_w, case.sheet, case.dyes, tol=tol)
     fields = {name: np.array(value, dtype=float) for name, value in case.start(N).items()}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for _ in range(steps):
             fields = step(fields)
-    return fields
+    return fields, step.info
+
+
+def solve(case, N, dt, tol=None):
+    """The case's fields at t = T."""
+    return run(case, N, dt, tol)[0]
 
 
 def measured(case, fields):
@@ -80,6 +89,17 @@ def time_study(case, more=0):
     runs = [measured(case, solve(case, case.N_time, dt)) for dt in dts]
     return [(f"dt {dts[k]:g} -> {dts[k + 1]:g}", {name: sizes(runs[k][name] - runs[k + 1][name], A) for name in runs[k]})
             for k in range(len(dts) - 1)]
+
+
+def tol_study(case, more=0):
+    """Rows (label, {name: (max, L1)}): the change in the solution each time tol is quartered, with adaptive steps
+    (free to be as long as T) on the grid N_time.  The label gives the number of steps each run took."""
+    tols = list(case.tols) + [case.tols[-1] / 4**k for k in range(1, more + 1)]
+    A = cell_areas(case.N_time)
+    runs = [run(case, case.N_time, case.T, tol) for tol in tols]
+    found = [measured(case, fields) for fields, _ in runs]
+    return [(f"tol {tols[k]:.3g} -> {tols[k + 1]:.3g} ({runs[k][1]['substeps']} -> {runs[k + 1][1]['substeps']} steps)",
+             {name: sizes(found[k][name] - found[k + 1][name], A) for name in found[k]}) for k in range(len(tols) - 1)]
 
 
 def stiffness(case, N, dt):
@@ -178,7 +198,7 @@ smooth_water = Case(
     name="smooth water", about="D = 0.01 w, a bump on wet paper: second order in time and in space",
     start=lambda N: {"w": _smooth_start(N)["w"]}, D_w=power, T=20.0,
     N_time=33, dts=(0.5, 0.25, 0.125, 0.0625, 0.03125), Ns=(17, 33, 65, 129), dt_space=0.125,
-    expect={"time": {"w": 1.85}, "space": {"w": 1.9}})
+    expect={"time": {"w": 1.85}, "space": {"w": 1.9}, "tol": {"w": 1.4}})
 
 
 # 4. The same water carrying a dye that also diffuses and binds.
@@ -187,7 +207,7 @@ smooth_dye = Case(
     start=lambda N: {k: v for k, v in _smooth_start(N).items() if k != "even"}, D_w=power, T=20.0,
     dyes={"ink": {"D_d": 1e-3, "k_a": 0.05, "k_r": 0.02}},
     N_time=33, dts=(0.5, 0.25, 0.125, 0.0625, 0.03125), Ns=(17, 33, 65, 129), dt_space=0.125,
-    expect={"time": {"ink": 1.85, "ink bound": 1.85}, "space": {"ink": 0.8, "ink bound": 0.8}})
+    expect={"time": {"ink": 1.85, "ink bound": 1.85}, "space": {"ink": 0.8, "ink bound": 0.8}, "tol": {"ink": 1.4, "ink bound": 1.4}})
 
 
 # 5. Evenly dyed water: the dye must stay 0.3 w, and misses only because water and dye use different frozen matrices.
@@ -197,7 +217,7 @@ even_dye = Case(
     dyes={"even": {}},
     measure=lambda f: {"even - 0.3 w": f["even"] - 0.3 * f["w"]},
     N_time=33, dts=(0.5, 0.25, 0.125, 0.0625, 0.03125),
-    expect={"time": {"even - 0.3 w": 1.85}})
+    expect={"time": {"even - 0.3 w": 1.85}, "tol": {"even - 0.3 w": 1.5}})
 
 
 # 6. A dome spreading into dry paper (Barenblatt): exact, with a moving wet edge where the solution has a kink.
@@ -218,7 +238,7 @@ dome = Case(
     start=lambda N: {"w": _dome(N, 0.0)["w"]}, D_w=power, T=DOME["T"],
     exact=lambda N: {"w": _dome(N, DOME["T"])["w"]},
     N_time=33, dts=(0.2, 0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.025,
-    expect={"time": {"w": 1.7}, "space": {"w": 1.8}})          # in L1; at the edge itself (max) the grid gives order 1
+    expect={"time": {"w": 1.7}, "space": {"w": 1.8}, "tol": {"w": 1.6}})          # in L1; at the edge itself (max) the grid gives order 1
 
 
 # 7. The dome carrying a dye that does not diffuse: exact too.
@@ -227,7 +247,7 @@ dome_dye = Case(
     start=lambda N: _dome(N, 0.0), D_w=power, T=DOME["T"], dyes={"ink": {}},
     exact=lambda N: _dome(N, DOME["T"]),
     N_time=33, dts=(0.2, 0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.025,
-    expect={"time": {"ink": 1.7}, "space": {"ink": 0.85}})
+    expect={"time": {"ink": 1.7}, "space": {"ink": 0.85}, "tol": {"ink": 1.6}})
 
 
 # 8, 9. The three-dyes notebook's problem (LETd, 5 cm sheet, SI units), below saturation and then at it.
@@ -245,13 +265,13 @@ _three = dict(D_w=Diffusivity("LETd"), sheet=0.05, T=4.0, dyes={n: {"D_d": 5e-10
 drops = Case(
     name="drops", about="three drops of peak 0.9 on LETd paper (no exact answer): close to second order",
     start=lambda N: _three_drops(N, 0.9), **_three,
-    expect={"time": {"w": 1.6, "cyan": 1.6}, "space": {"w": 1.8, "cyan": 1.8}})
+    expect={"time": {"w": 1.6, "cyan": 1.6}, "space": {"w": 1.8, "cyan": 1.8}, "tol": {"w": 1.6, "cyan": 1.6}})
 
 soaked_drops = Case(
-    name="soaked drops", about="the same with saturated tops, the notebook's start (mu in the hundreds): KNOWN WEAK SPOT, "
-                               "about first order in time until mu ~ 1; raise these numbers when the start-up is fixed",
+    name="soaked drops", about="the same with saturated tops, the notebook's start (mu in the hundreds): equal steps are "
+                               "only about first order in time here (until mu ~ 1); adaptive steps are what fix it",
     start=lambda N: _three_drops(N, 1.0), **_three,
-    expect={"time": {"w": 0.5, "cyan": 0.5}, "space": {"w": 1.8, "cyan": 1.0}})
+    expect={"time": {"w": 0.5, "cyan": 0.5}, "space": {"w": 1.8, "cyan": 1.0}, "tol": {"w": 1.5, "cyan": 1.5}})
 
 
 CASES = [heat, still_dye, smooth_water, smooth_dye, even_dye, dome, dome_dye, drops, soaked_drops]
@@ -270,6 +290,8 @@ if __name__ == "__main__":
         mu = [stiffness(case, case.N_time, dt) for dt in (case.dts[0], case.dts[-1] / 2**more)]
         show(f"time (N = {case.N_time}, t = {case.T:g}, mu from {mu[0]:.3g} to {mu[1]:.3g}): change when dt is halved, orders max / L1",
              time_study(case, more))
+        if "tol" in case.expect:
+            show(f"adaptive (N = {case.N_time}, t = {case.T:g}): change when tol is quartered, orders max / L1", tol_study(case, more))
         if case.Ns:
             show(f"space (dt = {case.dt_space:g}" + (f" on the coarsest grid, then ~ h^{path}" if path else "") + "): "
                  + ("error against the exact answer" if case.exact else "change when the grid is refined"), space_study(case, more, path))
