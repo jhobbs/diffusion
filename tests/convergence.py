@@ -250,31 +250,55 @@ dome_dye = Case(
     expect={"time": {"ink": 1.7}, "space": {"ink": 0.85}, "tol": {"ink": 1.6}})
 
 
-# 8, 9. The three-dyes notebook's problem (LETd, 5 cm sheet, SI units), below saturation and then at it.
-def _three_drops(N, peak):
+# 8, 9. Three Gaussian bumps on LETd paper (5 cm sheet, SI units), below saturation and then at it: LETd is very
+#       stiff near w = 1, but nothing here is exactly dry.
+def _spots():
+    return [(0.5 + 0.15 * np.cos(a), 0.5 + 0.15 * np.sin(a)) for a in np.radians([90, 210, 330])]
+
+def _dyed(g):                                           # each bump's or drop's water carries its own dye
+    w, total = np.minimum(sum(g), 1.0), sum(g)
+    share = lambda gk: np.divide(gk, total, out=np.zeros_like(total), where=total > 0)
+    return {"cyan": w * share(g[0]), "magenta": w * share(g[1]), "yellow": w * share(g[2]), "w": w}
+
+def _three_bumps(N, peak):
     x, h, X, Y = make_grid(N)
-    spots = [(0.5 + 0.15 * np.cos(a), 0.5 + 0.15 * np.sin(a)) for a in np.radians([90, 210, 330])]
-    g = [peak * np.exp(-((X - bx)**2 + (Y - by)**2) / (2 * 0.03**2)) for bx, by in spots]
-    w = np.minimum(sum(g), 1.0)
-    return {"cyan": w * g[0] / sum(g), "magenta": w * g[1] / sum(g), "yellow": w * g[2] / sum(g), "w": w}
+    return _dyed([peak * np.exp(-((X - bx)**2 + (Y - by)**2) / (2 * 0.03**2)) for bx, by in _spots()])
 
 _three = dict(D_w=Diffusivity("LETd"), sheet=0.05, T=4.0, dyes={n: {"D_d": 5e-10} for n in ("cyan", "magenta", "yellow")},
               measure=lambda f: {"w": f["w"], "cyan": f["cyan"]},
               N_time=65, dts=(0.4, 0.2, 0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.05)
 
-drops = Case(
-    name="drops", about="three drops of peak 0.9 on LETd paper (no exact answer): close to second order",
-    start=lambda N: _three_drops(N, 0.9), **_three,
+bumps = Case(
+    name="bumps", about="three Gaussian bumps of peak 0.9 on LETd paper (no exact answer): close to second order",
+    start=lambda N: _three_bumps(N, 0.9), **_three,
     expect={"time": {"w": 1.6, "cyan": 1.6}, "space": {"w": 1.8, "cyan": 1.8}, "tol": {"w": 1.6, "cyan": 1.6}})
 
-soaked_drops = Case(
-    name="soaked drops", about="the same with saturated tops, the notebook's start (mu in the hundreds): equal steps are "
-                               "only about first order in time here (until mu ~ 1); adaptive steps are what fix it",
-    start=lambda N: _three_drops(N, 1.0), **_three,
+soaked_bumps = Case(
+    name="soaked bumps", about="the same with saturated tops (mu in the hundreds): equal steps are only about first order "
+                               "in time here (until mu ~ 1); adaptive steps are what fix it",
+    start=lambda N: _three_bumps(N, 1.0), **_three,
     expect={"time": {"w": 0.5, "cyan": 0.5}, "space": {"w": 1.8, "cyan": 1.0}, "tol": {"w": 1.5, "cyan": 1.5}})
 
 
-CASES = [heat, still_dye, smooth_water, smooth_dye, even_dye, dome, dome_dye, drops, soaked_drops]
+# 10, 11. The three-dyes notebook's problem: three domes on dry LETd paper.  LETd's D_w jumps from 0 on dry paper to
+#         3.6e-8 m^2/s on barely wet paper, so the wet edge is steep and each step can wet only the next ring of points.
+def _three_drops(N, peak):
+    x, h, X, Y = make_grid(N)
+    return _dyed([peak * np.maximum(0.0, 1 - ((X - bx)**2 + (Y - by)**2) / 0.1**2) for bx, by in _spots()])
+
+drops = Case(
+    name="drops", about="three domes of peak 0.9 on dry LETd paper: the wet edge makes equal steps first order in time "
+                        "and the grid about first order; adaptive steps do better",
+    start=lambda N: _three_drops(N, 0.9), **_three,
+    expect={"time": {"w": 0.9, "cyan": 1.2}, "space": {"w": 1.1, "cyan": 1.1}, "tol": {"w": 1.2, "cyan": 1.4}})
+
+soaked_drops = Case(
+    name="soaked drops", about="the same with saturated centres: the three-dyes notebook's start",
+    start=lambda N: _three_drops(N, 1.0), **_three,
+    expect={"time": {"w": 0.8, "cyan": 0.7}, "space": {"w": 1.1, "cyan": 0.9}, "tol": {"w": 1.5, "cyan": 1.5}})
+
+
+CASES = [heat, still_dye, smooth_water, smooth_dye, even_dye, dome, dome_dye, bumps, soaked_bumps, drops, soaked_drops]
 
 
 if __name__ == "__main__":

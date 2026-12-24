@@ -8,11 +8,12 @@
     python tests/screen.py                        # the three-dyes notebook as it is, against twice the grid
     python tests/screen.py 256 512                # grid 256 against grid 512
     python tests/screen.py 128 128 --tol 1e-3 1e-5    # same grid, looser against tighter steps: the time error alone
+    python tests/screen.py 128 256 --tol 1e-5 1e-5    # tight steps on both: the grid error alone
     python tests/screen.py 128 256 --pixels 400   # for a picture 400 pixels across (default 727: the notebook's movie)
 
 Both runs are drawn the way the notebook draws the paper (inks mixing, its gamma, smooth between grid points) at
 the size it has on screen, and compared frame by frame; the worst frame counts.  compare() does the same for any
-two runs.  The reference has an error of its own: halving the grid spacing roughly halves the dyes' error, so
+two runs.  At one tol the time error grows with the grid, so to see the grid's error alone use a tight tol on both.  The reference has an error of its own: halving the grid spacing roughly halves the dyes' error, so
 the true error of a run is about twice its distance from a run on twice the grid.
 """
 import os, sys, warnings
@@ -141,13 +142,11 @@ if __name__ == "__main__":
             return default
         i = args.index(name); values = [float(v) for v in args[i + 1:i + 1 + count]]; del args[i:i + 1 + count]
         return values if count > 1 else values[0]
-    tol, ref_tol = option("--tol", [3e-4, 3e-4], 2)
+    from test_notebooks import load
+    notebook = load("three dyes.ipynb")
+    tol, ref_tol = option("--tol", [notebook["tol"]] * 2, 2)          # default: the notebook's own tol for both
     pixels = int(option("--pixels", 727))
-    if args:
-        N = int(args[0])
-    else:
-        from test_notebooks import load
-        N = load("three dyes.ipynb")["N"]
+    N = int(args[0]) if args else notebook["N"]
     N_ref = int(args[1]) if len(args) > 1 else 2 * N
     run, mix, gamma, info = three_dyes(N, tol)
     print(f"N = {N}, tol = {tol:g}: {info['substeps']} steps, {run.elapsed:.0f} s", flush=True)

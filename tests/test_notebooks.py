@@ -1,5 +1,5 @@
-"""The water notebooks run on the shared paper.py, and 'three dyes' starts from three equal Gaussian bumps at the
-corners of an equilateral triangle.  The notebooks' setup cells are run here (not the run, GIF or plot cells).
+"""The water notebooks run on the shared paper.py, and 'three dyes' starts from three equal drops (domes, as in
+'water drop') at the corners of an equilateral triangle.  The notebooks' setup cells are run here (not the run, GIF or plot cells).
 Run from anywhere: python tests/test_notebooks.py"""
 import json, os, sys, numpy as np, matplotlib
 matplotlib.use("Agg")
@@ -42,10 +42,10 @@ def test_three_dyes_uses_the_shared_solver():
     check_uses_the_shared_solver(load("three dyes.ipynb"))
 
 
-def test_three_dyes_starts_with_three_equal_bumps_on_an_equilateral_triangle():
+def test_three_dyes_starts_with_three_equal_domes_on_an_equilateral_triangle():
     from scipy.ndimage import maximum_filter
     ns = load("three dyes.ipynb")
-    B, c = np.array(ns["bumps"]), np.array(ns["centre"])
+    B, c = np.array(ns["drops"]), np.array(ns["centre"])
     assert B.shape == (3, 2)
     sides = [np.linalg.norm(B[i] - B[(i + 1) % 3]) for i in range(3)]
     assert np.allclose(sides, sides[0], rtol=1e-12)                   # evenly spaced
@@ -54,26 +54,34 @@ def test_three_dyes_starts_with_three_equal_bumps_on_an_equilateral_triangle():
     assert w0.min() >= 0 and w0.max() <= 1
     from scipy.ndimage import label, center_of_mass
     tops = (w0 == maximum_filter(w0, size=3)) & (w0 > 0.5 * ns["peak"])
-    groups, n = label(tops, np.ones((3, 3)))          # a bump between grid points has two equal tops side by side
+    groups, n = label(tops, np.ones((3, 3)))          # a drop between grid points has two equal tops side by side
     found = np.array([(np.mean(X[groups == k]), np.mean(Y[groups == k])) for k in range(1, n + 1)])
-    print(f"    bumps at {np.round(B, 3).tolist()}, peaks found at {np.round(found, 3).tolist()}")
-    assert len(found) == 3                                            # three separate bumps ...
+    print(f"    drops at {np.round(B, 3).tolist()}, peaks found at {np.round(found, 3).tolist()}")
+    assert len(found) == 3                                            # three separate drops ...
     for b in B:
         assert np.min(np.linalg.norm(found - b, axis=1)) <= h        # ... one at each corner
-    water, expected = paper.total_water(w0), 3 * ns["peak"] * 2 * np.pi * ns["sigma"]**2
-    print(f"    total water {water:.6g}, three Gaussians {expected:.6g}")
-    assert abs(water / expected - 1) < 1e-6                           # three whole Gaussians, none cut off
+    R = ns["radius"]
+    water, expected = paper.total_water(w0), 3 * ns["peak"] * np.pi * R**2 / 2
+    print(f"    total water {water:.6g}, three domes {expected:.6g}")
+    assert abs(water / expected - 1) < 2e-3                           # three whole domes, apart and none cut off
+    for b in B:                                                       # the same dome as in water drop: dry from R on
+        r = np.hypot(X - b[0], Y - b[1])
+        mine = r < R
+        assert np.allclose(w0[mine], ns["peak"] * (1 - r[mine]**2 / R**2), rtol=1e-12, atol=1e-15)
+    assert np.all(w0[np.min([np.hypot(X - b[0], Y - b[1]) for b in B], axis=0) >= R] == 0)
+    drop = load("water drop.ipynb")
+    assert drop["drops"][0][2] == R                                   # and the same size
 
 
-def test_three_dyes_each_bump_carries_its_own_dye():
+def test_three_dyes_each_drop_carries_its_own_dye():
     ns = load("three dyes.ipynb")
-    f0, dyes, B, X, Y, w0 = ns["fields0"], ns["dyes"], np.array(ns["bumps"]), ns["X"], ns["Y"], ns["w0"]
+    f0, dyes, B, X, Y, w0 = ns["fields0"], ns["dyes"], np.array(ns["drops"]), ns["X"], ns["Y"], ns["w0"]
     assert len(dyes) == 3 and set(f0) == {"w", *dyes, *(n + " bound" for n in dyes)}
     assert np.array_equal(f0["w"], w0)
     assert np.allclose(sum(f0[n] for n in dyes), w0, rtol=1e-14, atol=0)      # all the water starts dyed
     for n, b in zip(dyes, B):
         i, j = np.unravel_index(np.argmax(f0[n]), w0.shape)
-        assert np.hypot(X[i, j] - b[0], Y[i, j] - b[1]) <= ns["h"], n           # each dye sits on its own bump
+        assert np.hypot(X[i, j] - b[0], Y[i, j] - b[1]) <= ns["h"], n           # each dye sits on its own drop
         assert np.all(f0[n + " bound"] == 0) and f0[n].min() >= 0
     assert all(np.isfinite(f0[n]).all() for n in f0)
 
