@@ -110,7 +110,7 @@ def test_dye_effects_runs_every_mechanism_and_each_one_changes_the_picture():
     from helpers import simulate
     ns = load("dye effects.ipynb", N=24, T=45.0)
     assert ns["make_stepper"] is paper.make_stepper
-    assert [key.split()[0] for key in ns["effects"]] == ["1", "3", "4", "5", "6", "7", "8"]     # 2 is on in all of them
+    assert [key.split()[0] for key in ns["effects"]] == ["1", "3", "4", "5", "6", "7", "8", "9"]     # 2 is on in all of them
     names, fields0 = ns["names"], ns["fields0"]
     amount = lambda f, n: paper.total_water(f[n]) + paper.total_water(f[n + " bound"])
     for key, cases in ns["effects"].items():
