@@ -73,6 +73,17 @@ def test_three_dyes_starts_with_three_equal_domes_on_an_equilateral_triangle():
     assert drop["drops"][0][2] == R                                   # and the same size
 
 
+def test_three_dyes_drops_sit_in_the_middle_of_the_sheet():
+    # the triangle has a corner up, so its centroid is below the middle of its height: what is centred on the
+    # sheet is the drops themselves, as far from the top edge as from the bottom, and from the left as from the right
+    ns = load("three dyes.ipynb")
+    B, R = np.array(ns["drops"]), ns["radius"]
+    lo, hi = B.min(axis=0) - R, B.max(axis=0) + R
+    print(f"    the drops span x {lo[0]:.4f} to {hi[0]:.4f}, y {lo[1]:.4f} to {hi[1]:.4f}")
+    assert np.allclose(lo + hi, 1.0, atol=1e-12)
+    assert lo.min() > 0 and hi.max() < 1                              # and they are on the sheet
+
+
 def test_three_dyes_each_drop_carries_its_own_dye():
     ns = load("three dyes.ipynb")
     f0, dyes, B, X, Y, w0 = ns["fields0"], ns["dyes"], np.array(ns["drops"]), ns["X"], ns["Y"], ns["w0"]
