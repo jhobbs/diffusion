@@ -38,6 +38,15 @@ def test_water_drop_uses_the_shared_solver():
     check_uses_the_shared_solver(load("water drop.ipynb"))
 
 
+def test_water_drop_takes_adaptive_steps():
+    ns = load("water drop.ipynb")
+    assert ns["tol"] is not None and 0 < ns["tol"] <= 1e-3
+    assert abs(round(ns["T"] / ns["dt"]) * ns["dt"] - ns["T"]) < 1e-9          # dt is the frame spacing: a whole number of them
+    cells = ["".join(c["source"]) for c in json.load(open(os.path.join(repo, "water drop.ipynb")))["cells"] if c["cell_type"] == "code"]
+    runs = [s for s in cells if "make_stepper(" in s]
+    assert len(runs) == 1 and "tol=tol" in runs[0] and "report(run, D_w, sheet, dt, step)" in runs[0]
+
+
 def test_three_dyes_uses_the_shared_solver():
     check_uses_the_shared_solver(load("three dyes.ipynb"))
 
