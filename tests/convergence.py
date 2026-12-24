@@ -23,7 +23,7 @@ import numpy as np
 from scipy.linalg import expm
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from helpers import make_grid
-from paper import Diffusivity, make_stepper, cell_areas
+from paper import Diffusivity, make_stepper, cell_areas, _takes_dyes
 
 
 @dataclass
@@ -39,6 +39,8 @@ class Case:
     dt_space: float = None           # its time step, small enough for the time error not to matter
     sheet: float = 1.0
     dyes: dict = None
+    sites: float = None              # make_stepper's sites and cross: couplings between the species
+    cross: dict = None
     exact: callable = None           # exact(N) -> {field: the PDE's solution at t = T on the grid}
     measure: callable = None         # measure(fields) -> {name: array}, what is compared (default: every field)
     expect: dict = field(default_factory=dict)
@@ -52,7 +54,7 @@ def run(case, N, dt, tol=None):
     of at most dt if there is a tol."""
     steps = int(round(case.T / dt))
     assert abs(steps * dt - case.T) < 1e-9 * case.T, f"{case.name}: T = {case.T} is not a whole number of steps of {dt}"
-    step = make_stepper(N, dt, case.D_w, case.sheet, case.dyes, tol=tol)
+    step = make_stepper(N, dt, case.D_w, case.sheet, case.dyes, tol=tol, sites=case.sites, cross=case.cross)
     fields = {name: np.array(value, dtype=float) for name, value in case.start(N).items()}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -104,7 +106,13 @@ def tol_study(case, more=0):
 
 def stiffness(case, N, dt):
     """mu = D_max dt / h^2 at the start: how many of the grid's fastest time scales one step spans."""
-    return float(np.max(case.D_w(case.start(N)["w"]))) * dt / (case.sheet / (N - 1))**2
+    start = case.start(N)
+    w = start["w"]
+    if _takes_dyes(case.D_w):                           # a D_w that depends on the dyes wants their concentrations
+        D = case.D_w(w, {name: np.divide(start[name], w, out=np.zeros_like(w), where=w > 0) for name in case.dyes})
+    else:
+        D = case.D_w(w)
+    return float(np.max(D)) * dt / (case.sheet / (N - 1))**2
 
 
 def space_study(case, more=0, path=0):
@@ -298,7 +306,65 @@ soaked_drops = Case(
     expect={"time": {"w": 0.8, "cyan": 0.7}, "space": {"w": 1.1, "cyan": 0.9}, "tol": {"w": 1.5, "cyan": 1.5}})
 
 
-CASES = [heat, still_dye, smooth_water, smooth_dye, even_dye, dome, dome_dye, bumps, soaked_bumps, drops, soaked_drops]
+# 12 to 16. The couplings between the species (make_stepper's sites, D_d(w, c), D_w(w, c) and cross), one at a time
+#           on the smooth case 4, where the uncoupled solver shows its full order; then all together on the drops.
+def _two_dyes(N):
+    x, h, X, Y = make_grid(N)
+    w = _smooth_start(N)["w"]
+    return {"w": w, "ink": w * (0.5 + 0.4 * np.tanh((X - 0.45) / 0.1)), "ink bound": 0 * w,
+            "salt": w * 0.6 * np.exp(-((X - .4)**2 + (Y - .6)**2) / (2 * 0.15**2)), "salt bound": 0 * w}
+
+_coupled = dict(start=_two_dyes, T=20.0, N_time=33, dts=(0.5, 0.25, 0.125, 0.0625, 0.03125), Ns=(17, 33, 65, 129), dt_space=0.125)
+_two = {"ink": {"D_d": 1e-3, "k_a": 0.05, "k_r": 0.02}, "salt": {"D_d": 1e-3, "k_a": 0.1, "k_r": 0.02}}
+
+shared_sites = Case(
+    name="shared sites", about="two dyes binding to a limited number of sites (competitive adsorption)",
+    D_w=power, dyes=_two, sites=0.15, **_coupled,
+    expect={"time": {"ink": 1.8, "ink bound": 1.8, "salt bound": 1.8}, "space": {"ink": 0.8, "ink bound": 0.8},
+            "tol": {"ink": 1.4, "ink bound": 1.4}})
+
+# A dye whose diffusivity is proportional to its own concentration, in soaked still paper, spreads as the water's
+# dome does: the same exact answer (Barenblatt), now for the dye.
+def _dye_dome(N, t):
+    w = _dome(N, t)["w"]
+    return {"w": 1.0 + 0 * w, "ink": w}
+
+dye_dome = Case(
+    name="dye dome", about="D_d = 0.01 c in soaked still paper: a dome of dye spreading into clear water, exact (Barenblatt)",
+    start=lambda N: _dye_dome(N, 0.0), D_w=lambda w: 0.0 * w, T=DOME["T"],
+    dyes={"ink": {"D_d": lambda w, c: DOME["D0"] * c["ink"]}},
+    exact=lambda N: {"ink": _dye_dome(N, DOME["T"])["ink"]},
+    N_time=33, dts=(0.2, 0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.025,
+    expect={"time": {"ink": 1.6}, "space": {"ink": 1.8}, "tol": {"ink": 1.4}})
+
+thick_water = Case(
+    name="thick water", about="dye that slows the water, D_w = 0.01 w / (1 + 2 c): the water's order is kept",
+    D_w=lambda w, c: 0.01 * np.maximum(w, 0) / (1 + 2 * c["ink"]), dyes=_two, **_coupled,
+    expect={"time": {"w": 1.85, "ink": 1.85}, "space": {"w": 1.7, "ink": 0.8}, "tol": {"w": 1.4, "ink": 1.4}})
+
+cross_dyes = Case(
+    name="cross", about="cross-diffusion: ink pushed away from salt, salt drawn to ink, water drawn to salt "
+                        "(the pushes are upwind, so first order in space, for the water too)",
+    D_w=power, dyes=_two, cross={("ink", "salt"): 2e-3, ("salt", "ink"): -1e-3, ("w", "salt"): -1e-3}, **_coupled,
+    expect={"time": {"w": 1.8, "ink": 1.8, "salt": 1.8}, "space": {"w": 0.8, "ink": 0.8, "salt": 0.7},
+            "tol": {"w": 1.4, "ink": 1.4, "salt": 1.4}})
+
+_bound3 = lambda fields: {**fields, **{name + " bound": 0 * fields["w"] for name in ("cyan", "magenta", "yellow")}}
+_paper = Diffusivity("LETd")
+coupled_drops = Case(
+    name="coupled drops", about="the soaked drops with every coupling at once, on LETd paper",
+    start=lambda N: _bound3(_three_drops(N, 1.0)), sheet=0.05, T=4.0,
+    D_w=lambda w, c: _paper(w) / (1 + c["cyan"]),
+    dyes={"cyan": {"D_d": lambda w, c: 5e-9 * (1 + 4 * c["magenta"]), "k_a": 0.05, "k_r": 0.01},
+          "magenta": {"D_d": 5e-9, "k_a": 0.2, "k_r": 0.01}, "yellow": {"D_d": lambda w: 5e-9 * w}},
+    sites=0.2, cross={("yellow", "magenta"): 2e-8, ("magenta", "cyan"): -1e-8, ("w", "yellow"): -1e-8},
+    measure=lambda f: {"w": f["w"], "cyan": f["cyan"], "magenta bound": f["magenta bound"]},
+    N_time=65, dts=(0.4, 0.2, 0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.05,
+    expect={"time": {"w": 0.8, "cyan": 0.8}, "space": {"w": 1.0, "cyan": 0.7}, "tol": {"w": 1.5, "cyan": 1.5}})
+
+
+CASES = [heat, still_dye, smooth_water, smooth_dye, even_dye, dome, dome_dye, bumps, soaked_bumps, drops, soaked_drops,
+         shared_sites, dye_dome, thick_water, cross_dyes, coupled_drops]
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ def load(notebook, **change):
     ns, changed = {}, set()
     for c in nb["cells"]:
         s = "".join(c["source"])
-        if c["cell_type"] != "code" or "= simulate(" in s or "run.save_" in s or "run.plot(" in s:
+        if c["cell_type"] != "code" or "= simulate(" in s or "run.save_" in s or "run.plot(" in s or s.startswith("compare("):
             continue
         for name, value in change.items():
             s, n = re.subn(rf"^{name}\s*=[^=].*$", f"{name} = {value!r}", s, flags=re.M)
@@ -103,6 +103,35 @@ def test_three_dyes_fields_fit_the_stepper_and_the_picture():
     assert set(out) == set(ns["fields0"])
     mix = ns["style"]["dyes"]["mix"]
     assert {f for parts in mix.values() for f in parts} == set(ns["fields0"]) - {"w"}   # the picture shows all the dye
+
+def test_dye_effects_runs_every_mechanism_and_each_one_changes_the_picture():
+    # the notebook's cases, on a small grid for a short time: each must run on the shared solver, keep the water and
+    # the dyes conserved and >= 0, and (apart from the first of its section) differ from the first of its section
+    from helpers import simulate
+    ns = load("dye effects.ipynb", N=24, T=45.0)
+    assert ns["make_stepper"] is paper.make_stepper
+    assert [key.split()[0] for key in ns["effects"]] == ["1", "3", "4", "5", "6", "7", "8"]     # 2 is on in all of them
+    names, fields0 = ns["names"], ns["fields0"]
+    amount = lambda f, n: paper.total_water(f[n]) + paper.total_water(f[n + " bound"])
+    for key, cases in ns["effects"].items():
+        first = None
+        for label, options in cases.items():
+            step = paper.make_stepper(ns["N"], ns["dt"], options.get("D_w", ns["D_w"]), ns["sheet"], options.get("dyes", ns["plain"]),
+                                      tol=ns["tol"], sites=options.get("sites"), cross=options.get("cross"))
+            f = simulate(fields0, step, ns["dt"], ns["T"]).final
+            assert abs(paper.total_water(f["w"]) / paper.total_water(fields0["w"]) - 1) < 1e-12, label
+            assert f["w"].min() >= 0 and f["w"].max() <= 1 + ns["tol"], label
+            for n in names:
+                assert abs(amount(f, n) / amount(fields0, n) - 1) < 1e-12 and min(f[n].min(), f[n + " bound"].min()) >= -1e-15, (label, n)
+            if "sites" in options:
+                assert sum(f[n + " bound"] for n in names).max() <= options["sites"] * (1 + 1e-12), label
+            if first is None:
+                first = f
+            else:
+                change = max(np.abs(f[n] + f[n + " bound"] - first[n] - first[n + " bound"]).max() for n in names)
+                print(f"    {key}: {label!r} changes the dyes by up to {change:.3f}")
+                assert change > 1e-3, (key, label, change)       # (the least, "repel", is 0.004 this early on this grid)
+
 
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]

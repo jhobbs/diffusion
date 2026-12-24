@@ -4,7 +4,7 @@ import numpy as np, matplotlib
 matplotlib.use("Agg")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 import matplotlib.pyplot as plt
-from helpers import make_grid, field_limits, Panels, simulate, plot_fields, PAPER
+from helpers import make_grid, field_limits, Panels, simulate, plot_fields, PAPER, side_by_side
 
 def add_one_in_place(f):                   # a careless step: modifies its input
     f["w"] += 1.0
@@ -235,6 +235,61 @@ def test_movie_format_must_be_one_it_can_write():
         assert ".png" in str(e) and ".avi" in str(e)
     else:
         raise AssertionError("an unknown movie format must be refused")
+
+def test_a_mix_can_have_its_own_title():
+    fields, style, X, Y = dyed_paper()
+    style["dyes"]["title"] = "cyan binds"
+    panels = Panels(fields, 3.0, None, style, only=["dyes"])
+    assert panels.map_axes["dyes"].get_title() == "cyan binds, t = 3"
+    plt.close(panels.fig)
+
+def test_pictures_are_what_the_movie_shows():
+    run = movie_run()
+    how = dict(only=["dyes"], slices=False, size=3)
+    assert np.array_equal(np.array(run.pictures(**how)), drawn_frames(run, **how))
+    some = run.pictures(times=[0.0, 2.2, 4.0], **how)                  # the kept frames nearest those times
+    assert np.array_equal(np.array(some), drawn_frames(run, **how)[[0, 2, 4]])
+
+def test_side_by_side_panel_has_a_row_per_run_and_a_column_per_time():
+    from PIL import Image
+    a, b = movie_run(), movie_run()
+    b.frames["c"] *= 0.0                                               # the second run has no cyan
+    how = dict(only=["dyes"], slices=False, size=2)
+    path = os.path.join(tempfile.mkdtemp(), "panel.png")
+    picture = side_by_side([a, b], path, times=[0.0, 2.0, 4.0], **how)
+    assert picture.size == (3 * 200, 2 * 200) and Image.open(path).size == picture.size
+    got = np.asarray(picture)
+    for row, run in enumerate((a, b)):
+        for col, tile in enumerate(run.pictures(times=[0.0, 2.0, 4.0], **how)):
+            assert np.array_equal(got[200 * row:200 * (row + 1), 200 * col:200 * (col + 1)], tile), (row, col)
+
+def test_side_by_side_movie_shows_the_runs_next_to_each_other():
+    from PIL import Image
+    a, b = movie_run(), movie_run()
+    b.frames["c"] *= 0.0
+    how = dict(only=["dyes"], slices=False, size=2)
+    path = os.path.join(tempfile.mkdtemp(), "both.png")
+    side_by_side([a, b], path, fps=5, **how)
+    im = Image.open(path)
+    assert im.n_frames == len(a.times) and im.size == (400, 200) and im.info["duration"] == 200
+    want = np.concatenate([np.array(a.pictures(**how)), np.array(b.pictures(**how))], axis=2)
+    for k in range(im.n_frames):
+        im.seek(k)
+        assert np.array_equal(np.asarray(im.convert("RGB")), want[k]), k
+
+def test_side_by_side_needs_runs_with_the_same_frames_and_a_file_for_a_movie():
+    a = movie_run()
+    fields, style, X, Y = dyed_paper()
+    longer = simulate(fields, lambda f: f, dt=1.0, T=6.0, style=style)
+    for call in (lambda: side_by_side([a, longer], os.path.join(tempfile.mkdtemp(), "x.png"), only=["dyes"]),
+                 lambda: side_by_side([a, a], only=["dyes"]),
+                 lambda: side_by_side([a, a], os.path.join(tempfile.mkdtemp(), "x.gif"), only=["dyes"])):
+        try:
+            call()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("should have been refused")
 
 def test_panels_only_draws_the_named_panels():
     fields, style, X, Y = dyed_paper()

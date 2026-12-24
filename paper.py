@@ -4,7 +4,12 @@
 
 The method and the models are described in 'water drop.ipynb'.  Grids come from helpers.make_grid and runs
 from helpers.simulate; this module supplies the step function, the diffusivity and the run summary.
+
+Dyes ride on the water (make_stepper's dyes), diffuse in it and bind to the fibres, and the species can be coupled:
+bound dyes can compete for a limited number of sites, diffusivities (the water's too) can depend on the dyes, and
+one species can be pushed along by another's gradient (cross-diffusion).  'dye effects.ipynb' shows each of these.
 """
+import inspect
 import numpy as np
 from scipy.sparse import bmat, coo_matrix, diags, identity
 from scipy.sparse.linalg import expm_multiply
@@ -93,9 +98,52 @@ def _ratio(a, b):
     return out
 
 
-def dye_matrix(Dnode, w, h, D_d):
+def _takes_dyes(f):
+    """Is f a function of (w, c), the water and the dyes' concentrations, and not of w alone?"""
+    if not callable(f):
+        return False
+    needed = [p for p in inspect.signature(f).parameters.values()
+              if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD) and p.default is p.empty]
+    return len(needed) >= 2
+
+
+def _drift(w, h, pushes, water=False):
+    """Upwind couplings for a species that is pushed along by other species' gradients (cross-diffusion):
+    its flux is -(its amount) sum of X grad(phi) over pushes = [(X, phi), ...], phi (N, N) being what pushes it
+    (a concentration, or the water) and X how hard, in the units of D_w.  X > 0 pushes it towards lower phi.
+    Returns rows p, cols q, gain (the coefficient of the amount at q in p's rate) and loss (of p's amount, towards q),
+    in the order of _couplings.  What crosses a face is taken from the side it leaves (upwind) and is in proportion to
+    the harmonic mean of the water on the two sides over the water where it comes from, so nothing is pushed into dry
+    paper.  water=True is for the water itself: it also cannot enter paper that is already saturated (a factor 1 - w
+    of the side it enters).  All coefficients are >= 0, and what p loses to q is what q gains from p."""
+    N = w.shape[0]
+    rows, cols, kappa = _couplings(np.ones((N - 1, N)), np.ones((N, N - 1)), h)       # 1 / (h^2 e_p)
+    wf = w.ravel()
+    wp, wq = wf[rows], wf[cols]
+    G = sum(X * (phi.ravel()[cols] - phi.ravel()[rows]) for X, phi in pushes)         # > 0: pushed from q into p
+    into_p, into_q = _ratio(2 * wp, wp + wq), _ratio(2 * wq, wp + wq)
+    if water:
+        into_p, into_q = into_p * np.clip(1 - wp, 0.0, 1.0), into_q * np.clip(1 - wq, 0.0, 1.0)
+    return rows, cols, kappa * into_p * np.maximum(G, 0.0), kappa * into_q * np.maximum(-G, 0.0)
+
+
+def water_matrix(Dnode, h, w=None, pushes=None):
+    """The water's matrix: assemble(Dnode, h), plus (if the water is pushed by the dyes' gradients, see _drift) the
+    drift of water w (N, N).  Off-diagonal entries >= 0 and (area-weighted) columns sum to zero either way."""
+    A = assemble(Dnode, h)
+    if not pushes:
+        return A
+    rows, cols, gain, loss = _drift(w, h, pushes, water=True)
+    n = A.shape[0]
+    return A + coo_matrix((gain, (rows, cols)), shape=(n, n)).tocsr() - diags(np.bincount(rows, weights=loss, minlength=n))
+
+
+def dye_matrix(Dnode, w, h, D_d, c=None, pushes=None, water_pushes=None):
     """Dye transport matrix B (N^2 x N^2, sparse): d' = B d for the dye dissolved in water w (N, N), given the water's
-    diffusivities Dnode (N, N) at the grid points and the dye's own diffusivity D_d (a number or a function of w).
+    diffusivities Dnode (N, N) at the grid points and the dye's own diffusivity D_d: a number, a function of w, or a
+    function of (w, c) with c = {dye: concentration (N, N)} (then give c), evaluated on the faces between grid points.
+    pushes = [(X, phi), ...] adds cross-diffusion of this dye and water_pushes is the same for the water that carries
+    it (see _drift).
 
     The dye flux is c J_w - w D_d grad c, with concentration c = d / w and water flux J_w = -D_w grad w.
     Advection: the water crossing each face (the same flux as in assemble) carries the dye at the concentration
@@ -108,23 +156,36 @@ def dye_matrix(Dnode, w, h, D_d):
     wf = w.ravel()
     rows, cols, vals = _couplings(*_face_means(Dnode), h)       # A[p, q]: the water's coupling of p to q
     wp, wq = wf[rows], wf[cols]
-    inflow = vals * _ratio(np.maximum(wq - wp, 0.0), wq)        # water q -> p brings d_q / w_q per unit water
-    outflow = vals * _ratio(np.maximum(wp - wq, 0.0), wp)       # water p -> q takes d_p / w_p per unit water
+    if not water_pushes:
+        inflow = vals * _ratio(np.maximum(wq - wp, 0.0), wq)    # water q -> p brings d_q / w_q per unit water
+        outflow = vals * _ratio(np.maximum(wp - wq, 0.0), wp)   # water p -> q takes d_p / w_p per unit water
+    else:                                                       # the water is also pushed: carry the dye with all of it
+        _, _, gain, loss = _drift(w, h, water_pushes, water=True)
+        net = vals * (wq - wp) + gain * wq - loss * wp          # water arriving at p from q, less what leaves
+        inflow, outflow = _ratio(np.maximum(net, 0.0), wq), _ratio(np.maximum(-net, 0.0), wp)
 
     W_x = _ratio(2 * w[1:, :] * w[:-1, :], w[1:, :] + w[:-1, :])        # harmonic mean of the water on each face
     W_y = _ratio(2 * w[:, 1:] * w[:, :-1], w[:, 1:] + w[:, :-1])
-    Dd = D_d if callable(D_d) else (lambda W: D_d + 0.0 * W)
-    _, _, k = _couplings(Dd(W_x), Dd(W_y), h)                   # D_d,face / (h^2 e_p)
+    if _takes_dyes(D_d):                                        # every dye's concentration on a face: the mean of its two points
+        faces = [{name: m for name, m in zip(c, means)} for means in zip(*(_face_means(c[name]) for name in c))]
+        Dd_x, Dd_y = np.maximum(D_d(W_x, faces[0]), 0.0) + 0.0 * W_x, np.maximum(D_d(W_y, faces[1]), 0.0) + 0.0 * W_y
+    else:
+        Dd = D_d if callable(D_d) else (lambda W: D_d + 0.0 * W)
+        Dd_x, Dd_y = Dd(W_x), Dd(W_y)
+    _, _, k = _couplings(Dd_x, Dd_y, h)                         # D_d,face / (h^2 e_p)
     s = wp + wq
     gin = k * _ratio(2 * wp, s)              # k W_face / w_q: coefficient of d_q in p's row (W_face harmonic mean)
     gout = k * _ratio(2 * wq, s)             # k W_face / w_p: loss of d_p towards q
 
+    if pushes:                                                  # cross-diffusion: pushed by other species' gradients
+        _, _, gain, lost = _drift(w, h, pushes)
+        gin, gout = gin + gain, gout + lost
     off = coo_matrix((inflow + gin, (rows, cols)), shape=(N * N, N * N)).tocsr()
     loss = np.bincount(rows, weights=outflow + gout, minlength=N * N)
     return off - diags(loss)
 
 
-def make_stepper(N, dt, D_w, sheet=1.0, dyes=None, tol=None):
+def make_stepper(N, dt, D_w, sheet=1.0, dyes=None, tol=None, sites=None, cross=None):
     """Returns step(fields) -> fields for {"w": w}, which advances the fields by dt with the extrapolated
     exponential integrator.  sheet is the side of the sheet in the length unit of D_w (m for m^2/s); 1 means a
     unit square.  The stepper remembers the previous step, so make a fresh one for every run.
@@ -140,30 +201,68 @@ def make_stepper(N, dt, D_w, sheet=1.0, dyes=None, tol=None):
 
     dyes = {name: {"D_d": ..., "k_a": ..., "k_r": ...}} also moves dyes with the water (each key optional, default 0):
     fields[name] is the dye dissolved in the water, fields[name + " bound"] the dye stuck to the fibres, both per
-    unit area.  D_d is the dye's diffusivity in the water (units of D_w; a number or a function of w), k_a and k_r
-    the rates (1 / time) at which dissolved dye binds and bound dye comes loose:
+    unit area.  D_d is the dye's diffusivity in the water (units of D_w), k_a and k_r the rates (1 / time) at which
+    dissolved dye binds and bound dye comes loose:
         d' = div(c D_w grad w + w D_d grad c) - k_a d + k_r s,    s' = k_a d - k_r s,    c = d / w.
-    The water does not feel the dye.  Each step freezes the dye's operator at the middle of the step, with the
-    water's extrapolated diffusivities and a midpoint estimate of the water, and applies its exponential.  Water and
-    dye use different frozen matrices, so evenly dyed water drifts from the water by a time-stepping error (moving
-    the water with the dye's matrix instead would remove that, but loses the water step's stability for large dt)."""
+    Each step freezes the dye's operator at the middle of the step, with the water's extrapolated diffusivities and a
+    midpoint estimate of the water, and applies its exponential.  Water and dye use different frozen matrices, so
+    evenly dyed water drifts from the water by a time-stepping error (moving the water with the dye's matrix instead
+    would remove that, but loses the water step's stability for large dt).
+
+    As above, each dye only feels the water.  Four options couple the species to each other:
+
+    D_d = a function: of w (how wet the paper is), or of (w, c) with c = {dye: its concentration d / w}, for a
+        diffusivity that depends on the dyes, its own or another: lambda w, c: 1e-9 * (1 + 4 * c["cyan"]).
+    sites = the most bound dye, of all the dyes together, that the fibres can hold per unit area.  Dye then binds at
+        the rate k_a d (1 - S / sites), S the bound dye of every kind: the dyes compete, and in balance
+        s_i = sites K_i d_i / (1 + sum_j K_j d_j),  K_i = k_a,i / (k_r,i sites)  (the competitive Langmuir isotherm).
+    D_w = a function of (w, c): the dyes change how the water spreads: lambda w, c: paper(w) / (1 + 3 * c["cyan"]).
+    cross = {(mover, driver): X}: cross-diffusion.  The mover gets the extra flux -(its amount) X grad(driver's
+        concentration): it is pushed away from the driver if X > 0 and drawn to it if X < 0 (X in the units of D_w).
+        Both are dye names or "w" for the water (as a driver "w" means w itself; as a mover its flux also has a
+        factor 1 - w, so that water is not drawn into saturated paper).  Nothing is pushed into dry paper.
+        Pushed water can still pass w = 1 by a time-stepping error: with a tol, by at most tol.
+
+    With any of these the step also freezes what it needs of the dyes at the middle of the step, extrapolated from
+    the last step like the water (the first step uses the start), so the frozen matrices still keep every dye >= 0
+    and conserved, and the water too; bound dye that a long step put beyond the sites goes back into the water.
+    With a tol the dyes then count in the test above, like the water."""
     h = sheet / (N - 1)                               # grid spacing in the units of D_w
-    D_prev = w_prev = tau_prev = tau_next = None      # the last step's start and length; the length to try next
+    last = None                                       # the last step: where it started, and its length
+    tau_next = None                                   # the length to try next
     info = {"tol": tol, "substeps": 0, "retried": 0, "smallest": np.inf, "largest": 0.0, "worst": 0.0}
     dyes = {name: {"D_d": 0.0, "k_a": 0.0, "k_r": 0.0, **(params or {})} for name, params in (dyes or {}).items()}
 
-    def evolve(D, t, w):                              # e^{t A(D)} w
-        return expm_multiply(t * assemble(D, h), w.ravel()).reshape(N, N)
+    cross = dict(cross or {})
+    for mover, driver in cross:
+        unknown = [name for name in (mover, driver) if name != "w" and name not in dyes]
+        if unknown or mover == driver:
+            raise ValueError(f"cross has {(mover, driver)!r}: each of the two must be 'w' or one of the dyes {list(dyes)}, "
+                             f"and they must differ")
+    pushed = {}                                       # species -> [(X, driver), ...]
+    for (mover, driver), X in cross.items():
+        if X != 0:
+            pushed.setdefault(mover, []).append((X, driver))
+    water_feels = _takes_dyes(D_w)
+    coupled = bool(sites is not None or pushed or water_feels or any(_takes_dyes(p["D_d"]) for p in dyes.values()))
 
     groups = {}                                       # dyes with the same parameters share one matrix and one e^{tM}
     for name, params in dyes.items():
-        groups.setdefault((params["D_d"], params["k_a"], params["k_r"]), []).append(name)
+        groups.setdefault((params["D_d"], params["k_a"], params["k_r"], tuple(pushed.get(name, ()))), []).append(name)
 
-    def move_dyes(names, D_d, k_a, k_r, fields, D_star, w_mid, dt):
-        B = dye_matrix(D_star, w_mid, h, D_d)
+    def diffusivity(w, c):
+        return D_w(w, c) if water_feels else D_w(w)
+
+    def concentrations(fields, w):                    # {dye: d / w}, 0 on dry paper
+        return {name: _ratio(np.maximum(fields[name], 0.0), w) for name in dyes}
+
+    def pushes_on(species, w_mid, c_mid):             # [(X, what pushes)] for _drift
+        return [(X, w_mid if driver == "w" else c_mid[driver]) for X, driver in pushed.get(species, ())]
+
+    def move_dyes(names, D_d, k_a, k_r, fields, B, free, tau):
         d = np.stack([fields[name].ravel() for name in names], axis=1)          # one column per dye
         if k_a == 0 and k_r == 0:                     # nothing binds: the bound dye (if any) stays where it is
-            x = expm_multiply(dt * B, d)
+            x = expm_multiply(tau * B, d)
             out = {name: x[:, k].reshape(N, N) for k, name in enumerate(names)}
             out.update({name + " bound": fields[name + " bound"] for name in names if name + " bound" in fields})
             return out
@@ -171,31 +270,71 @@ def make_stepper(N, dt, D_w, sheet=1.0, dyes=None, tol=None):
             if name + " bound" not in fields:
                 raise ValueError(f'dye {name!r} binds (k_a or k_r > 0), so the fields need a {name + " bound"!r} entry for it')
         I = identity(N * N, format="csr")
-        M = bmat([[B - k_a * I, k_r * I], [k_a * I, -k_r * I]], format="csr")
+        K_a = k_a * I if free is None else diags(k_a * free.ravel())            # binding slows as the sites fill
+        M = bmat([[B - K_a, k_r * I], [K_a, -k_r * I]], format="csr")
         s = np.stack([fields[name + " bound"].ravel() for name in names], axis=1)
-        x = expm_multiply(dt * M, np.concatenate([d, s]))
+        x = expm_multiply(tau * M, np.concatenate([d, s]))
         out = {name: x[:N * N, k].reshape(N, N) for k, name in enumerate(names)}
         out.update({name + " bound": x[N * N:, k].reshape(N, N) for k, name in enumerate(names)})
         return out
 
-    def water(w, D_k, tau):
-        """The water after a step of length tau from w (where D_w is D_k), and what the step assumed for its
-        middle: the diffusivities D_star and the water w_mid."""
-        if D_prev is None:                            # first step: exponential midpoint
-            w_mid = evolve(D_k, tau / 2, w)
-            D_star = D_w(w_mid)
+    def middle(now, before, r):                       # extrapolated from the last step's start to this step's middle
+        return np.maximum(0.0, (1 + r) * now - r * before)
+
+    def attempt(fields, D_k, c_k, tau):
+        """One step of length tau from fields (where D_w is D_k and the concentrations are c_k): the new fields, and
+        how far the step's guesses for its middle were from the average of its two ends (see tol)."""
+        w = fields["w"]
+        guess = {}                                    # what the step assumes for the middle, of what it must freeze
+        if last is None:                              # first step: exponential midpoint for the water, the start for the dyes
+            A_k = water_matrix(D_k, h, w, pushes_on("w", w, c_k))
+            w_mid = expm_multiply(tau / 2 * A_k, w.ravel()).reshape(N, N)
+            D_star = diffusivity(w_mid, c_k)
+            c_mid = c_k
+            if coupled:
+                guess = {name: fields[name] for name in fields if name != "w"}
         else:                                         # extrapolate from the last step to the middle of this one
-            r = tau / (2 * tau_prev)                  #   (equal steps: r = 1/2, so 1.5 D_k - 0.5 D_prev)
-            D_star = np.maximum(0.0, (1 + r) * D_k - r * D_prev)
-            w_mid = np.maximum(0.0, (1 + r) * w - r * w_prev)
-        return evolve(D_star, tau, w), D_star, w_mid
+            r = tau / (2 * last["tau"])               #   (equal steps: r = 1/2, so 1.5 D_k - 0.5 D_prev)
+            D_star = np.maximum(0.0, (1 + r) * D_k - r * last["D"])
+            w_mid = np.maximum(0.0, (1 + r) * w - r * last["fields"]["w"])
+            c_mid = None
+            if coupled:
+                guess = {name: middle(fields[name], last["fields"][name], r) for name in fields if name != "w"}
+                was_dry = last["fields"]["w"] <= 0    # newly wet paper has no earlier concentration to extrapolate from
+                c_mid = {name: middle(c_k[name], np.where(was_dry, c_k[name], last["c"][name]), r) for name in dyes}
+        water_pushes = pushes_on("w", w_mid, c_mid)
+        A = water_matrix(D_star, h, w_mid, water_pushes)
+        out = {"w": expm_multiply(tau * A, w.ravel()).reshape(N, N)}
+        miss = np.abs(w_mid - 0.5 * (w + out["w"])).max()
+        if water_pushes:                              # pushed water must not pass saturation by more than tol either
+            miss = max(miss, out["w"].max() - 1.0)
+        if tol is not None and miss > tol and tau > 1e-9 * dt:
+            return None, miss                         # the water alone already missed: no need to move the dyes
+        free = None
+        if sites is not None:                         # the share of the sites still free at the middle of the step
+            taken = sum(guess[name] for name in guess if name.endswith(" bound"))
+            free = np.clip(1 - taken / sites, 0.0, 1.0) + 0.0 * w
+        for (D_d, k_a, k_r, _), names in groups.items():
+            B = dye_matrix(D_star, w_mid, h, D_d, c_mid, pushes_on(names[0], w_mid, c_mid), water_pushes)
+            out.update(move_dyes(names, D_d, k_a, k_r, fields, B, free, tau))
+        if sites is not None:                         # a long step can overfill the sites: the excess goes back into the water
+            held = [name for name in dyes if name + " bound" in out]
+            taken = sum(out[name + " bound"] for name in held)
+            if held and taken.max() > sites:
+                keep = np.where(taken > sites, sites / np.maximum(taken, sites), 1.0)
+                for name in held:
+                    out[name], out[name + " bound"] = out[name] + (1 - keep) * out[name + " bound"], keep * out[name + " bound"]
+        for name, middle_guess in guess.items():      # coupled: the dyes' guesses count like the water's
+            miss = max(miss, np.abs(middle_guess - 0.5 * (fields[name] + out[name])).max())
+        return out, miss
 
     def step(fields):
-        nonlocal D_prev, w_prev, tau_prev, tau_next
+        nonlocal last, tau_next
         left = dt                                     # how much of dt is still to do
         while left > 1e-12 * dt:
             w = fields["w"]
-            D_k = D_w(w)
+            c_k = concentrations(fields, w) if coupled else None
+            D_k = diffusivity(w, c_k)
             if tol is None:
                 tau = dt
             else:
@@ -203,21 +342,15 @@ def make_stepper(N, dt, D_w, sheet=1.0, dyes=None, tol=None):
                     tau_next = h**2 / D_k.max() if D_k.max() > 0 else dt
                 tau = left / np.ceil(left / tau_next - 1e-9)     # equal parts of what is left, none longer than tau_next
             while True:
-                w_new, D_star, w_mid = water(w, D_k, tau)        # the water's step, exactly as without dyes
-                if tol is None:
-                    break
-                miss = np.abs(w_mid - 0.5 * (w + w_new)).max()
-                if miss <= tol or tau <= 1e-9 * dt:
+                out, miss = attempt(fields, D_k, c_k, tau)
+                if tol is None or miss <= tol or tau <= 1e-9 * dt:
                     break
                 info["retried"] += 1
                 tau *= max(0.25, 0.8 * np.sqrt(tol / miss))      # the estimate goes like tau^2
             if tol is not None:
                 tau_next = tau * min(2.0, 0.8 * np.sqrt(tol / max(miss, 1e-300)))
                 info["worst"] = float(max(info["worst"], miss))
-            out = {"w": w_new}
-            for (D_d, k_a, k_r), names in groups.items():
-                out.update(move_dyes(names, D_d, k_a, k_r, fields, D_star, w_mid, tau))
-            D_prev, w_prev, tau_prev = D_k, w, tau
+            last = {"D": D_k, "fields": fields if coupled else {"w": w}, "c": c_k, "tau": tau}
             info["substeps"] += 1
             info["smallest"], info["largest"] = float(min(info["smallest"], tau)), float(max(info["largest"], tau))
             fields, left = out, left - tau

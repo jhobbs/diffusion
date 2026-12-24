@@ -10,6 +10,7 @@ shape (N, N), indexed [i, j] for (x_i, y_j), or be flattened to length N*N in th
     run.plot(1000)                           # the kept frame closest to t = 1000
     run.save_gif("drop.gif")                 # small, but a GIF holds only 256 colours per frame
     run.save_movie("drop.png")               # every pixel exactly as drawn (animated PNG; also .webp, .mp4, .mkv)
+    side_by_side([run_a, run_b], "ab.png")   # two or more runs next to each other, as a movie or (with times) a panel
     run.frames["w"]                          # every kept frame, shape (n_frames, N, N)
 """
 import os, shutil, subprocess
@@ -72,6 +73,7 @@ class Panels:
                    picture uses its own largest amount of each dye instead
         "gamma":   colour stretch, as above
         "outline": (field, value): draw a line on the picture where that field equals the value
+        "title":   what to call the picture in its title (default: the style entry's name)
     The slice plot of a mix has one line per dye, in (a darker shade of) its colour.
 
     only = [panel, ...] draws just those panels (a field's name, or a mix's style name); size is the height
@@ -156,7 +158,7 @@ class Panels:
         scales = [(a.max() if a.max() > 0 else 1.0) if rescale else scale for a in amounts]
         rgb = _mix_colours(amounts, [to_rgb(c) for c in look["mix"]], scales, look.get("gamma", 1))
         self.maps[name].set_data(rgb.transpose(1, 0, 2))
-        self.map_axes[name].set_title(f"{name}, t = {t:g}")
+        self.map_axes[name].set_title(f"{look.get('title', name)}, t = {t:g}")
         if self.outlines[name] is not None:
             self.outlines[name].remove()
             self.outlines[name] = None
@@ -271,6 +273,23 @@ class Run:
         print(f"saved {len(self.times)} frames to {filename}")
 
 
+    def pictures(self, times=None, only=None, slices=True, size=4.0):
+        """The kept frames as the pixels plot() would draw: a list of arrays (height, width, 3).  times = [t, ...]
+        gives just the kept frames nearest those times; only, slices and size are as in save_gif."""
+        clims = self.clims
+        ks = range(len(self.times)) if times is None else [int(np.argmin(np.abs(self.times - t))) for t in times]
+        first, t0 = self.at(self.times[0])
+        panels = Panels(first, t0, clims, self.style, self.slice_y if slices else None, only, size)
+        try:
+            out = []
+            for k in ks:
+                panels.show({name: fr[k] for name, fr in self.frames.items()}, self.times[k], clims)
+                panels.fig.canvas.draw()
+                out.append(np.asarray(panels.fig.canvas.buffer_rgba())[..., :3].copy())
+        finally:
+            plt.close(panels.fig)
+        return out
+
     def save_movie(self, filename, fps=10, only=None, slices=True, size=4.0):
         """Like save_gif, but lossless: every pixel is saved exactly as drawn (a GIF has only 256 colours per
         frame, which bands smooth colours).  The file's extension picks the format:
@@ -313,6 +332,34 @@ class Run:
         finally:
             plt.close(panels.fig)
         print(f"saved {len(self.times)} frames to {filename}")
+
+
+def side_by_side(runs, filename=None, times=None, fps=10, only=None, slices=False, size=4.0):
+    """Several runs in one picture, to compare them.  Each run is drawn as in its own movie (only, slices and size
+    are as in save_gif), so give the runs styles that say which is which (a mix's "title").
+
+    times = [t, ...]: a still panel with a row for each run and a column for each time.  It is returned (a PIL image,
+    which a notebook shows) and also saved if there is a filename.
+    No times: a movie with the runs next to each other, saved to filename (.png or .webp, lossless like save_movie).
+    The runs must have kept the same frames."""
+    from PIL import Image
+    for run in runs[1:]:
+        if len(run.times) != len(runs[0].times) or not np.allclose(run.times, runs[0].times):
+            raise ValueError("side_by_side needs runs that kept the same frames (same dt, T and n_frames)")
+    if times is not None:
+        rows = [np.concatenate(run.pictures(times, only, slices, size), axis=1) for run in runs]
+        picture = Image.fromarray(np.concatenate(rows, axis=0))
+        if filename:
+            picture.save(filename)
+        return picture
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext not in (".png", ".webp"):
+        raise ValueError("a side-by-side movie needs a filename ending in .png or .webp (or give times for a still panel)")
+    each = [run.pictures(None, only, slices, size) for run in runs]
+    images = [Image.fromarray(np.concatenate(tiles, axis=1)) for tiles in zip(*each)]
+    options = {"lossless": True} if ext == ".webp" else {}
+    images[0].save(filename, save_all=True, append_images=images[1:], duration=round(1000 / fps), loop=0, **options)
+    print(f"saved {len(images)} frames of {len(runs)} runs to {filename}")
 
 
 def simulate(fields0, step, dt, T, n_frames=100, live_view=False, rescale_colors=False, style=None, slice_y=None):

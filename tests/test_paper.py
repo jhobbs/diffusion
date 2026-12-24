@@ -381,6 +381,243 @@ def test_report_says_how_the_steps_were_split():
     text = out.getvalue()
     assert f"{step.info['substeps']} adaptive steps" in text and "tol = 0.001" in text, text
 
+# --- the couplings between species: shared binding sites, diffusivities that depend on the dyes, dye feedback on
+# --- the water, and cross-diffusion (one species pushed along by another's gradient)
+
+still = lambda w: 0.0 * w                                              # paper in which the water does not move
+
+def spot(N, x0=0.5, y0=0.5, width=0.12):
+    x, h, X, Y = make_grid(N)
+    return np.exp(-((X - x0)**2 + (Y - y0)**2) / (2 * width**2))
+
+def amount(run, name, k=-1):
+    return total_water(run.frames[name][k]) + (total_water(run.frames[name + " bound"][k]) if name + " bound" in run.frames else 0.0)
+
+def test_plenty_of_sites_changes_nothing():
+    N, dt, T = 16, 0.5, 5.0
+    w0, d0 = three_drops(N)
+    dyes = {"cyan": {"D_d": 5e-10, "k_a": 0.3, "k_r": 0.1}, "magenta": {"k_a": 0.05}, "yellow": {}}
+    fields = {"w": w0, **d0, **{f"{n} bound": 0 * w0 for n in d0}}
+    free = simulate(fields, make_stepper(N, dt, Diffusivity("LETd"), 0.05, dyes), dt, T)
+    roomy = simulate(fields, make_stepper(N, dt, Diffusivity("LETd"), 0.05, dyes, sites=1e9), dt, T)
+    for name in fields:
+        assert np.abs(free.final[name] - roomy.final[name]).max() < 1e-8, name
+
+def test_bound_dye_never_exceeds_the_sites_and_dye_is_still_conserved():
+    N, dt, T, sites = 16, 2.0, 20.0, 0.05                              # steps much longer than 1 / k_a
+    w0, d0 = three_drops(N)
+    dyes = {"cyan": {"k_a": 5.0, "k_r": 0.01}, "magenta": {"k_a": 1.0}, "yellow": {"D_d": 5e-10, "k_a": 0.2, "k_r": 0.2}}
+    fields = {"w": w0, **d0, **{f"{n} bound": 0 * w0 for n in d0}}
+    for tol in (None, 1e-3):
+        run = simulate(fields, make_stepper(N, dt, Diffusivity("LETd"), 0.05, dyes, tol=tol, sites=sites), dt, T)
+        bound = sum(run.frames[f"{n} bound"] for n in d0)
+        print(f"    tol {tol}: most bound {bound.max():.6f} of {sites} sites")
+        assert bound.max() <= sites * (1 + 1e-12)
+        assert bound.max() > 0.9 * sites                                # and the sites do fill up here
+        for n in d0:
+            drift = max(abs(amount(run, n, k) / amount(run, n, 0) - 1) for k in range(len(run.times)))
+            assert drift < 1e-12, (n, drift)
+            assert run.frames[n].min() >= -1e-15 and run.frames[f"{n} bound"].min() >= -1e-15
+
+def test_binding_settles_at_the_competitive_langmuir_isotherm():
+    # still, evenly wet paper with two dyes dissolved evenly: s_i = s_max K_i d_i / (1 + K_a d_a + K_b d_b),
+    # K_i = k_a,i / (k_r,i s_max), with d_i the dissolved dye left at the end
+    N, dt, T, sites = 6, 0.25, 400.0, 0.2
+    dyes = {"a": {"k_a": 0.4, "k_r": 0.1}, "b": {"k_a": 0.1, "k_r": 0.2}}
+    one = np.ones((N, N))
+    fields = {"w": 0.8 * one, "a": 0.5 * one, "a bound": 0 * one, "b": 0.3 * one, "b bound": 0 * one}
+    f = simulate(fields, make_stepper(N, dt, still, dyes=dyes, sites=sites), dt, T).final
+    K = {n: dyes[n]["k_a"] / (dyes[n]["k_r"] * sites) for n in dyes}
+    full = 1 + sum(K[n] * f[n] for n in dyes)
+    for n in dyes:
+        print(f"    {n}: bound {f[n + ' bound'].mean():.6f}, isotherm {(sites * K[n] * f[n] / full).mean():.6f}")
+        assert np.allclose(f[n + " bound"], sites * K[n] * f[n] / full, rtol=1e-6, atol=0)
+        assert np.allclose(f[n] + f[n + " bound"], fields[n], rtol=1e-12, atol=0)
+
+def test_a_second_dye_takes_sites_from_the_first():
+    N, dt, T, sites = 6, 0.25, 400.0, 0.2
+    one = np.ones((N, N))
+    def bound_a(b):
+        dyes = {"a": {"k_a": 0.4, "k_r": 0.1}, "b": {"k_a": 0.4, "k_r": 0.1}}
+        fields = {"w": 0.8 * one, "a": 0.5 * one, "a bound": 0 * one, "b": b * one, "b bound": 0 * one}
+        return simulate(fields, make_stepper(N, dt, still, dyes=dyes, sites=sites), dt, T).final["a bound"].mean()
+    alone, crowded = bound_a(0.0), bound_a(0.5)
+    print(f"    bound a alone {alone:.4f}, with as much b {crowded:.4f}")
+    assert crowded < 0.75 * alone
+    # with no limit on the sites the second dye makes no difference at all
+    def bound_free(b):
+        dyes = {"a": {"k_a": 0.4, "k_r": 0.1}, "b": {"k_a": 0.4, "k_r": 0.1}}
+        fields = {"w": 0.8 * one, "a": 0.5 * one, "a bound": 0 * one, "b": b * one, "b bound": 0 * one}
+        return simulate(fields, make_stepper(N, dt, still, dyes=dyes), dt, T).final["a bound"].mean()
+    assert abs(bound_free(0.0) - bound_free(0.5)) < 1e-13
+
+def test_a_dyes_diffusivity_can_depend_on_the_dyes():
+    # D_d(w, c) gets the water on each face and every dye's concentration there
+    N, dt, T = 24, 1.0, 20.0
+    seen = {}
+    def D_d(w, c):
+        seen["names"] = sorted(c)
+        seen.setdefault("shapes", set()).update({c["a"].shape, w.shape})
+        seen["largest"] = max(seen.get("largest", 0.0), float(c["a"].max()))
+        return 2e-3 * c["a"]                                           # spreads only where there is dye already
+    w0 = 0.8 * np.ones((N, N))
+    fields = {"w": w0, "a": 0.8 * spot(N), "b": 0.2 * w0}
+    run = simulate(fields, make_stepper(N, dt, still, dyes={"a": {"D_d": D_d}, "b": {}}), dt, T)
+    plain = simulate(fields, make_stepper(N, dt, still, dyes={"a": {"D_d": 2e-3}, "b": {}}), dt, T)
+    assert seen["names"] == ["a", "b"] and seen["shapes"] == {(N - 1, N), (N, N - 1)}, seen
+    assert 0.9 < seen["largest"] <= 1.0 + 1e-12                         # concentrations (d / w), not amounts
+    assert abs(amount(run, "a") / amount(run, "a", 0) - 1) < 1e-12 and run.frames["a"].min() >= -1e-15
+    centre, corner = (N // 2, N // 2), (0, 0)
+    print(f"    D = 2e-3 c against D = 2e-3: centre {run.final['a'][centre]:.4f} / {plain.final['a'][centre]:.4f}, "
+          f"corner {run.final['a'][corner]:.2e} / {plain.final['a'][corner]:.2e}")
+    assert run.final["a"][centre] > plain.final["a"][centre]            # slower overall than with the full D
+    assert run.final["a"][corner] < 0.1 * plain.final["a"][corner]      # and hardly any reaches the dye-free corner
+    assert np.array_equal(run.final["b"], plain.final["b"])            # the other dye is not touched
+
+def test_dye_can_change_how_fast_the_water_spreads():
+    # evenly dyed water whose dye halves D_w: the water then moves exactly as undyed water does in half the time
+    N, dt, T, c0 = 24, 0.25, 10.0, 0.5
+    w0 = 0.2 + 0.6 * spot(N)
+    paper = lambda w: 0.01 * np.maximum(w, 0)
+    thick = lambda w, c: paper(w) / (1 + 2 * c["ink"])                 # 1 / (1 + 2 * 0.5) = 1/2
+    dyed = simulate({"w": w0, "ink": c0 * w0}, make_stepper(N, dt, thick, dyes={"ink": {}}), dt, T).final["w"]
+    half = simulate({"w": w0}, make_stepper(N, dt / 2, paper), dt / 2, T / 2).final["w"]
+    full = simulate({"w": w0}, make_stepper(N, dt, paper), dt, T).final["w"]
+    print(f"    water with thickening dye: {np.abs(dyed - half).max():.1e} from half-speed water, {np.abs(dyed - full).max():.1e} from undyed")
+    assert np.abs(dyed - half).max() < 2e-4
+    assert np.abs(dyed - full).max() > 100 * np.abs(dyed - half).max()
+
+def test_water_with_dye_feedback_is_conserved_and_stays_in_0_1():
+    N, dt, T = 24, 0.5, 20.0
+    w0, d0 = three_drops(N)
+    paper = Diffusivity("LETd")
+    thick = lambda w, c: paper(w) / (1 + 5 * c["cyan"])
+    fields = {"w": w0, **d0}
+    for tol in (None, 1e-3):
+        run = simulate(fields, make_stepper(N, dt, thick, 0.05, {n: {"D_d": 5e-10} for n in d0}, tol=tol), dt, T)
+        W = run.frames["w"]
+        M = np.array([total_water(w) for w in W])
+        assert np.abs(M / M[0] - 1).max() < 1e-12 and W.min() >= -1e-14 and W.max() <= 1 + 1e-12
+        for n in d0:
+            assert abs(amount(run, n) / amount(run, n, 0) - 1) < 1e-12 and run.frames[n].min() >= -1e-15
+    plain = simulate(fields, make_stepper(N, dt, paper, 0.05, {n: {"D_d": 5e-10} for n in d0}, tol=1e-3), dt, T)
+    x, h, X, Y = make_grid(N)
+    reach = lambda w, where: np.sum(cell_areas(N)[(w > 1e-3) & where])
+    print(f"    wet area above the middle: {reach(run.final['w'], Y > 0.55):.4f} with thick cyan, {reach(plain.final['w'], Y > 0.55):.4f} without")
+    assert reach(run.final["w"], Y > 0.55) < 0.9 * reach(plain.final["w"], Y > 0.55)     # the cyan drop (on top) spreads less
+
+def test_cross_diffusion_moves_an_even_dye_down_another_dyes_gradient():
+    # dye a is spread evenly, so its own gradient is zero; dye b (which stays put) is a spot in the middle
+    N, dt, T, X = 24, 1.0, 10.0, 2e-3
+    w0 = 0.8 * np.ones((N, N))
+    fields = {"w": w0, "a": 0.3 * w0, "b": 0.8 * spot(N)}
+    mid = (N // 2, N // 2)
+    found = {}
+    for sign in (+1, -1, 0):
+        cross = {("a", "b"): sign * X} if sign else None
+        run = simulate(fields, make_stepper(N, dt, still, dyes={"a": {}, "b": {}}, cross=cross), dt, T)
+        found[sign] = run.final["a"][mid]
+        assert abs(amount(run, "a") / amount(run, "a", 0) - 1) < 1e-12 and run.frames["a"].min() >= -1e-15
+        assert np.array_equal(run.final["b"], fields["b"])             # b does not feel a
+        assert np.array_equal(run.final["w"], fields["w"])
+    print(f"    a at the middle of b's spot: {found[+1]:.4f} pushed away, {found[0]:.4f} without, {found[-1]:.4f} drawn in")
+    assert found[0] == 0.3 * 0.8
+    assert found[+1] < 0.9 * found[0] and found[-1] > 1.1 * found[0]
+
+def test_cross_diffusion_balances_against_diffusion_like_a_boltzmann_factor():
+    # steady state of  D grad c_a + c_a X grad c_b = 0  with b fixed:  c_a ~ exp(-X c_b / D)
+    N, D, X = 41, 0.01, 0.01
+    w0 = np.ones((N, N))
+    b = 0.8 * spot(N, width=0.2)
+    fields = {"w": w0, "a": 0.5 * w0, "b": b}
+    step = make_stepper(N, 50.0, still, dyes={"a": {"D_d": D}, "b": {}}, cross={("a", "b"): X})
+    a = simulate(fields, step, 50.0, 500.0).final["a"]
+    shape = np.exp(-X * b / D)
+    exact = shape * total_water(0.5 * w0) / total_water(shape)
+    err = np.abs(a / exact - 1).max()
+    print(f"    a against the Boltzmann balance: within {err:.2%} (ranging over a factor {exact.max() / exact.min():.2f})")
+    assert err < 0.02
+
+def test_cross_diffusion_cannot_push_dye_into_dry_paper():
+    N, dt, T = 24, 1.0, 20.0
+    x, h, Xg, Y = make_grid(N)
+    w0 = np.where(Xg < 0.5, 0.8, 0.0)                                  # the right half is dry
+    fields = {"w": w0, "a": 0.3 * w0, "b": w0 * (1 - Xg)}              # b falls towards the dry half
+    run = simulate(fields, make_stepper(N, dt, still, dyes={"a": {}, "b": {}}, cross={("a", "b"): 0.05}), dt, T)
+    assert run.final["a"][w0 == 0].max() == 0.0
+    assert run.final["a"][N // 2 - 1, :].min() > 1.2 * 0.3 * 0.8         # it piles up at the wet edge instead
+    assert abs(amount(run, "a") / amount(run, "a", 0) - 1) < 1e-12
+
+def test_a_dye_can_draw_water_towards_it():
+    # damp, still paper with a spot of dye: water gathers at the dye (osmosis) and carries the other dye along
+    N, dt, T = 24, 1.0, 20.0
+    w0 = 0.5 * np.ones((N, N))
+    fields = {"w": w0, "salt": 0.5 * spot(N), "even": 0.3 * w0}
+    mid = (N // 2, N // 2)
+    for tol in (None, 1e-3):
+        step = make_stepper(N, dt, still, dyes={"salt": {}, "even": {}}, cross={("w", "salt"): -5e-3}, tol=tol)
+        run = simulate(fields, step, dt, T)
+        W = run.frames["w"]
+        M = np.array([total_water(w) for w in W])
+        print(f"    tol {tol}: water at the dye {W[-1][mid]:.3f} (from 0.5), range [{W.min():.3f}, {W.max():.3f}], "
+              f"even / w within {np.abs(run.final['even'] / run.final['w'] - 0.3).max():.1e} of 0.3")
+        assert W[-1][mid] > 0.6 and W[-1][0, 0] < 0.5
+        # the water stays >= 0 and conserved exactly; saturation is passed by at most tol (without one, by the step's error)
+        assert np.abs(M / M[0] - 1).max() < 1e-12 and W.min() >= 0 and W.max() <= 1 + (tol or 1e-2)
+        for n in ("salt", "even"):
+            assert abs(amount(run, n) / amount(run, n, 0) - 1) < 1e-12 and run.frames[n].min() >= -1e-15
+        assert np.abs(run.final["even"] / run.final["w"] - 0.3).max() < 5e-3      # evenly dyed water stays evenly dyed
+
+def test_drawn_water_stops_at_saturation():
+    N, dt, T = 24, 2.0, 400.0
+    w0 = 0.9 * np.ones((N, N))
+    fields = {"w": w0, "salt": 0.9 * spot(N, width=0.08)}
+    run = simulate(fields, make_stepper(N, dt, still, dyes={"salt": {}}, cross={("w", "salt"): -0.05}, tol=1e-3), dt, T)
+    W = run.frames["w"]
+    print(f"    water pulled hard into a spot: largest {W.max():.6f}")
+    assert 0.99 < W.max() <= 1 + 1e-3                                  # tol
+
+def test_cross_diffusion_names_must_be_species():
+    try:
+        make_stepper(8, 1.0, still, dyes={"a": {}}, cross={("a", "nobody"): 1e-3})
+    except ValueError as e:
+        assert "nobody" in str(e) and "a" in str(e)
+    else:
+        raise AssertionError("an unknown name in cross was accepted")
+
+def test_coupled_runs_are_second_order_in_dt():
+    # everything at once on a smooth case: shared sites, D_d(w, c), D_w(w, c) and cross-diffusion
+    N, T = 24, 8.0
+    w0 = 0.3 + 0.5 * spot(N)
+    x, h, X, Y = make_grid(N)
+    fields = {"w": w0, "a": w0 * (0.5 + 0.4 * np.tanh((X - 0.45) / 0.15)), "a bound": 0 * w0,
+              "b": w0 * 0.4 * spot(N, 0.4, 0.6, 0.2), "b bound": 0 * w0}
+    D_w = lambda w, c: 0.01 * np.maximum(w, 0) / (1 + c["a"])
+    dyes = {"a": {"D_d": lambda w, c: 1e-3 * (1 + c["b"]), "k_a": 0.1, "k_r": 0.05}, "b": {"D_d": 1e-3, "k_a": 0.2, "k_r": 0.05}}
+    cross = {("a", "b"): 2e-3, ("b", "a"): -1e-3, ("w", "b"): -1e-3}
+    def at(dt):
+        return simulate(fields, make_stepper(N, dt, D_w, dyes=dyes, sites=0.1, cross=cross), dt, T).final
+    f = [at(dt) for dt in (0.25, 0.125, 0.0625)]
+    for name in fields:
+        e1, e2 = np.abs(f[0][name] - f[1][name]).max(), np.abs(f[1][name] - f[2][name]).max()
+        print(f"    {name}: changes {e1:.1e}, {e2:.1e}, order {np.log2(e1 / e2):.2f}")
+        assert np.log2(e1 / e2) > 1.6, name                           # (the same case with no couplings: 1.75 to 1.87)
+
+def test_adaptive_steps_watch_the_dyes_when_the_dyes_matter():
+    # fast binding onto few sites in still water: the water needs no small steps, the dyes do
+    N, dt, T = 8, 20.0, 20.0
+    one = np.ones((N, N))
+    fields = {"w": 0.8 * one, "a": 0.5 * one, "a bound": 0 * one}
+    dyes = {"a": {"k_a": 2.0, "k_r": 0.1}}
+    exact = simulate(fields, make_stepper(N, 0.005, still, dyes=dyes, sites=0.2), 0.005, T).final["a bound"]
+    errs = []
+    for tol in (1e-2, 1e-4):
+        step = make_stepper(N, dt, still, dyes=dyes, sites=0.2, tol=tol)
+        errs.append(np.abs(simulate(fields, step, dt, T).final["a bound"] - exact).max())
+        print(f"    tol {tol:g}: {step.info['substeps']} steps, bound dye off by {errs[-1]:.1e}")
+        assert step.info["substeps"] > 5
+    assert errs[1] < 1e-3 and errs[1] < 0.1 * errs[0]
+
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     failed = 0
