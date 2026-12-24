@@ -1,0 +1,276 @@
+"""Convergence cases for paper.py: a ladder from problems with exact answers up to the three-dyes run.
+
+    python tests/convergence.py                 # the tables for every case
+    python tests/convergence.py barenblatt      # only the cases whose names contain a word
+    python tests/convergence.py --more          # one refinement further in dt and in N (slower)
+    python tests/convergence.py drops --path=2  # refine dt along with the grid, dt ~ h^2 (also 1, 3, ...)
+
+Each Case says what to solve, what the answer is if one is known, and which orders the solver is expected to
+reach; tests/test_convergence.py checks those.  To add a case, append one to CASES.
+
+Time: the solutions with dt and dt/2 are compared on one grid (no reference run needed): for a method of order p
+that difference shrinks by 2^p per halving.  Space: the error against the exact answer when there is one, else
+the difference between grids N and 2N - 1 (which share points), compared at the points of the coarsest grid.
+Errors are absolute (every field here is of size 1): "max" is the largest, "L1" the average over the sheet.
+Each time table also gives mu = D_max dt / h^2, the step measured in units of the fastest time scale on the grid:
+the step is stable for any mu, but a nonlinear problem only shows its full order once mu is small enough.
+"""
+import os, sys, warnings
+from dataclasses import dataclass, field
+import numpy as np
+from scipy.linalg import expm
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from helpers import make_grid
+from paper import Diffusivity, make_stepper, cell_areas
+
+
+@dataclass
+class Case:
+    name: str
+    about: str                       # one line: what it shows
+    start: callable                  # start(N) -> the fields at t = 0
+    D_w: callable                    # the water's diffusivity
+    T: float                         # compare at this time
+    N_time: int                      # grid for the time study
+    dts: tuple                       # its time steps, each half the one before
+    Ns: tuple = ()                   # grids for the space study, each 2N - 1 of the one before (none: no space study)
+    dt_space: float = None           # its time step, small enough for the time error not to matter
+    sheet: float = 1.0
+    dyes: dict = None
+    exact: callable = None           # exact(N) -> {field: the PDE's solution at t = T on the grid}
+    measure: callable = None         # measure(fields) -> {name: array}, what is compared (default: every field)
+    expect: dict = field(default_factory=dict)
+    # expect = {"time": {name: p}, "space": {name: p}}: the order seen in L1 at the finest refinement must be >= p.
+    # "time": "exact" instead: the step is exact in time, so different dt must agree to rounding.
+
+
+def solve(case, N, dt):
+    """The case's fields at t = T, on N x N points with time step dt."""
+    steps = int(round(case.T / dt))
+    assert abs(steps * dt - case.T) < 1e-9 * case.T, f"{case.name}: T = {case.T} is not a whole number of steps of {dt}"
+    step = make_stepper(N, dt, case.D_w, case.sheet, case.dyes)
+    fields = {name: np.array(value, dtype=float) for name, value in case.start(N).items()}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        for _ in range(steps):
+            fields = step(fields)
+    return fields
+
+
+def measured(case, fields):
+    return case.measure(fields) if case.measure else fields
+
+
+def sizes(diff, areas):
+    """(max, L1) of a difference on the grid."""
+    return np.abs(diff).max(), np.sum(areas * np.abs(diff)) / np.sum(areas)
+
+
+def orders(errors):
+    """Observed orders log2(E_k / E_{k+1}) of a sequence of errors, each from half the dt (or h) of the one before."""
+    e = np.asarray(errors, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.log2(e[:-1] / e[1:])
+
+
+def time_study(case, more=0):
+    """Rows (label, {name: (max, L1)}): the change in the solution each time dt is halved, on the grid N_time."""
+    dts = list(case.dts) + [case.dts[-1] / 2**k for k in range(1, more + 1)]
+    A = cell_areas(case.N_time)
+    runs = [measured(case, solve(case, case.N_time, dt)) for dt in dts]
+    return [(f"dt {dts[k]:g} -> {dts[k + 1]:g}", {name: sizes(runs[k][name] - runs[k + 1][name], A) for name in runs[k]})
+            for k in range(len(dts) - 1)]
+
+
+def stiffness(case, N, dt):
+    """mu = D_max dt / h^2 at the start: how many of the grid's fastest time scales one step spans."""
+    return float(np.max(case.D_w(case.start(N)["w"]))) * dt / (case.sheet / (N - 1))**2
+
+
+def space_study(case, more=0, path=0):
+    """Rows (label, {name: (max, L1)}): the error against the exact answer on each grid, or with no exact answer
+    the change from each grid to the next finer one, at the points of the coarsest grid.
+    path = k refines the time step with the grid, dt ~ h^k, starting from dt_space on the coarsest grid."""
+    Ns = list(case.Ns)
+    for _ in range(more):
+        Ns.append(2 * Ns[-1] - 1)
+    runs = [measured(case, solve(case, N, case.dt_space * ((Ns[0] - 1) / (N - 1))**path)) for N in Ns]
+    if case.exact:
+        return [(f"N {N} vs exact", {name: sizes(run[name] - answer[name], cell_areas(N)) for name in answer})
+                for N, run in zip(Ns, runs) for answer in [measured(case, case.exact(N))]]
+    A = cell_areas(Ns[0])
+    on_coarsest = [{name: value[::(N - 1) // (Ns[0] - 1), ::(N - 1) // (Ns[0] - 1)] for name, value in run.items()}
+                   for N, run in zip(Ns, runs)]
+    return [(f"N {Ns[k]} -> {Ns[k + 1]}", {name: sizes(on_coarsest[k][name] - on_coarsest[k + 1][name], A) for name in on_coarsest[k]})
+            for k in range(len(Ns) - 1)]
+
+
+def last_order(rows, name, norm="L1"):
+    """The observed order of `name` over the last two rows of a study."""
+    i = {"max": 0, "L1": 1}[norm]
+    return orders([row[1][name][i] for row in rows])[-1]
+
+
+def show(title, rows):
+    print(f"  {title}")
+    names = list(rows[0][1])
+    width = max(len(label) for label, _ in rows)
+    for k, (label, errs) in enumerate(rows):
+        line = f"    {label:<{width}}"
+        for name in names:
+            line += f" | {name}: max {errs[name][0]:.2e} L1 {errs[name][1]:.2e}"
+            if k and min(rows[k - 1][1][name]) > 1e-13:           # no order for differences that are only rounding
+                p = [orders([rows[k - 1][1][name][i], errs[name][i]])[0] for i in (0, 1)]
+                line += f" (order {p[0]:5.2f} / {p[1]:5.2f})"
+        print(line, flush=True)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The cases, simplest first.  Unit square with D of size 0.01 unless they say otherwise.
+
+def _mode(N):                                           # an eigenfunction of the Laplacian with no-flux edges
+    x, h, X, Y = make_grid(N)
+    return np.cos(np.pi * X) * np.cos(2 * np.pi * Y)
+
+MODE_RATE = 5 * np.pi**2                                # -Laplacian of _mode / _mode
+
+
+# 1. Linear heat equation: the step is the exact exponential, so only the grid's error is left.
+HEAT_D = 0.01
+heat = Case(
+    name="heat", about="constant D: exact in time, second order in space",
+    start=lambda N: {"w": 0.5 + 0.3 * _mode(N)},
+    D_w=lambda w: HEAT_D + 0 * w, T=5.0,
+    exact=lambda N: {"w": 0.5 + 0.3 * np.exp(-HEAT_D * MODE_RATE * 5.0) * _mode(N)},
+    N_time=17, dts=(2.5, 1.25, 0.625), Ns=(9, 17, 33, 65), dt_space=1.0,
+    expect={"time": "exact", "space": {"w": 1.9}})
+
+
+# 2. Still, evenly wet paper: the dye only diffuses and binds, a linear problem with an exact answer.
+STILL = dict(w=0.6, D_d=0.01, k_a=0.3, k_r=0.1, T=5.0)
+
+def _still_exact(N):
+    p = STILL
+    amount = lambda rate: expm(p["T"] * np.array([[-rate - p["k_a"], p["k_r"]], [p["k_a"], -p["k_r"]]])) @ [1.0, 0.0]
+    flat, wavy = amount(0.0), amount(p["D_d"] * MODE_RATE)       # (dissolved, bound) per unit of each at t = 0
+    m = _mode(N)
+    return {"w": p["w"] + 0 * m, "ink": p["w"] * (0.5 * flat[0] + 0.3 * wavy[0] * m),
+            "ink bound": p["w"] * (0.5 * flat[1] + 0.3 * wavy[1] * m)}
+
+still_dye = Case(
+    name="still dye", about="no flow: dye diffuses and binds; exact in time, second order in space",
+    start=lambda N: {"w": STILL["w"] + 0 * _mode(N), "ink": STILL["w"] * (0.5 + 0.3 * _mode(N)), "ink bound": 0 * _mode(N)},
+    D_w=lambda w: 0.01 * w, T=STILL["T"], dyes={"ink": {k: STILL[k] for k in ("D_d", "k_a", "k_r")}},
+    exact=_still_exact,
+    N_time=17, dts=(2.5, 1.25, 0.625), Ns=(9, 17, 33, 65), dt_space=1.0,
+    expect={"time": "exact", "space": {"ink": 1.9, "ink bound": 1.9}})
+
+
+# 3. Nonlinear water, smooth and nowhere dry: the integrator's own order shows.
+def _smooth_start(N):
+    x, h, X, Y = make_grid(N)
+    w = 0.2 + 0.5 * np.exp(-((X - .5)**2 + (Y - .5)**2) / (2 * 0.1**2))
+    return {"w": w, "ink": w * (0.5 + 0.4 * np.tanh((X - 0.45) / 0.1)), "ink bound": 0 * w, "even": 0.3 * w}
+
+power = lambda w: 0.01 * np.maximum(w, 0)               # D_w = 0.01 w
+
+smooth_water = Case(
+    name="smooth water", about="D = 0.01 w, a bump on wet paper: second order in time and in space",
+    start=lambda N: {"w": _smooth_start(N)["w"]}, D_w=power, T=20.0,
+    N_time=33, dts=(0.5, 0.25, 0.125, 0.0625, 0.03125), Ns=(17, 33, 65, 129), dt_space=0.125,
+    expect={"time": {"w": 1.85}, "space": {"w": 1.9}})
+
+
+# 4. The same water carrying a dye that also diffuses and binds.
+smooth_dye = Case(
+    name="smooth dye", about="dye carried by smooth water, diffusing and binding: second order in time, upwind in space",
+    start=lambda N: {k: v for k, v in _smooth_start(N).items() if k != "even"}, D_w=power, T=20.0,
+    dyes={"ink": {"D_d": 1e-3, "k_a": 0.05, "k_r": 0.02}},
+    N_time=33, dts=(0.5, 0.25, 0.125, 0.0625, 0.03125), Ns=(17, 33, 65, 129), dt_space=0.125,
+    expect={"time": {"ink": 1.85, "ink bound": 1.85}, "space": {"ink": 0.8, "ink bound": 0.8}})
+
+
+# 5. Evenly dyed water: the dye must stay 0.3 w, and misses only because water and dye use different frozen matrices.
+even_dye = Case(
+    name="even dye", about="evenly dyed water: dye - 0.3 w is a pure time-stepping error, second order",
+    start=lambda N: {k: v for k, v in _smooth_start(N).items() if k in ("w", "even")}, D_w=power, T=20.0,
+    dyes={"even": {}},
+    measure=lambda f: {"even - 0.3 w": f["even"] - 0.3 * f["w"]},
+    N_time=33, dts=(0.5, 0.25, 0.125, 0.0625, 0.03125),
+    expect={"time": {"even - 0.3 w": 1.85}})
+
+
+# 6. A dome spreading into dry paper (Barenblatt): exact, with a moving wet edge where the solution has a kink.
+#    w = A (1 - r^2 / R^2)_+,  R^4 = R0^4 + 8 D0 A0 R0^2 t,  A = A0 R0^2 / R^2  solves w_t = div(D0 w grad w).
+DOME = dict(D0=0.01, A0=1.0, R0=0.2, T=10.0)
+
+def _dome(N, t):
+    p = DOME
+    x, h, X, Y = make_grid(N)
+    R = (p["R0"]**4 + 8 * p["D0"] * p["A0"] * p["R0"]**2 * t) ** 0.25
+    w = p["A0"] * (p["R0"] / R)**2 * np.maximum(0.0, 1 - ((X - .5)**2 + (Y - .5)**2) / R**2)
+    # the water moves outward in proportion to R, so each bit of it keeps the concentration it started with
+    c = 0.5 + 0.4 * np.tanh(((X - .5) * p["R0"] / R + 0.05) / 0.05)
+    return {"w": w, "ink": c * w}
+
+dome = Case(
+    name="dome", about="D = 0.01 w, a dome spreading into dry paper: exact (Barenblatt); the edge limits the order",
+    start=lambda N: {"w": _dome(N, 0.0)["w"]}, D_w=power, T=DOME["T"],
+    exact=lambda N: {"w": _dome(N, DOME["T"])["w"]},
+    N_time=33, dts=(0.2, 0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.025,
+    expect={"time": {"w": 1.7}, "space": {"w": 1.8}})          # in L1; at the edge itself (max) the grid gives order 1
+
+
+# 7. The dome carrying a dye that does not diffuse: exact too.
+dome_dye = Case(
+    name="dome dye", about="dye carried by the spreading dome, D_d = 0: exact; upwind makes it first order",
+    start=lambda N: _dome(N, 0.0), D_w=power, T=DOME["T"], dyes={"ink": {}},
+    exact=lambda N: _dome(N, DOME["T"]),
+    N_time=33, dts=(0.2, 0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.025,
+    expect={"time": {"ink": 1.7}, "space": {"ink": 0.85}})
+
+
+# 8, 9. The three-dyes notebook's problem (LETd, 5 cm sheet, SI units), below saturation and then at it.
+def _three_drops(N, peak):
+    x, h, X, Y = make_grid(N)
+    spots = [(0.5 + 0.15 * np.cos(a), 0.5 + 0.15 * np.sin(a)) for a in np.radians([90, 210, 330])]
+    g = [peak * np.exp(-((X - bx)**2 + (Y - by)**2) / (2 * 0.03**2)) for bx, by in spots]
+    w = np.minimum(sum(g), 1.0)
+    return {"cyan": w * g[0] / sum(g), "magenta": w * g[1] / sum(g), "yellow": w * g[2] / sum(g), "w": w}
+
+_three = dict(D_w=Diffusivity("LETd"), sheet=0.05, T=4.0, dyes={n: {"D_d": 5e-10} for n in ("cyan", "magenta", "yellow")},
+              measure=lambda f: {"w": f["w"], "cyan": f["cyan"]},
+              N_time=65, dts=(0.4, 0.2, 0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.05)
+
+drops = Case(
+    name="drops", about="three drops of peak 0.9 on LETd paper (no exact answer): close to second order",
+    start=lambda N: _three_drops(N, 0.9), **_three,
+    expect={"time": {"w": 1.6, "cyan": 1.6}, "space": {"w": 1.8, "cyan": 1.8}})
+
+soaked_drops = Case(
+    name="soaked drops", about="the same with saturated tops, the notebook's start (mu in the hundreds): KNOWN WEAK SPOT, "
+                               "about first order in time until mu ~ 1; raise these numbers when the start-up is fixed",
+    start=lambda N: _three_drops(N, 1.0), **_three,
+    expect={"time": {"w": 0.5, "cyan": 0.5}, "space": {"w": 1.8, "cyan": 1.0}})
+
+
+CASES = [heat, still_dye, smooth_water, smooth_dye, even_dye, dome, dome_dye, drops, soaked_drops]
+
+
+if __name__ == "__main__":
+    from time import perf_counter
+    words = [a for a in sys.argv[1:] if not a.startswith("--")]
+    more = sys.argv.count("--more")
+    path = next((int(a.split("=")[1]) for a in sys.argv[1:] if a.startswith("--path=")), 0)
+    for case in CASES:
+        if words and not any(word in case.name for word in words):
+            continue
+        start = perf_counter()
+        print(f"{case.name}: {case.about}")
+        mu = [stiffness(case, case.N_time, dt) for dt in (case.dts[0], case.dts[-1] / 2**more)]
+        show(f"time (N = {case.N_time}, t = {case.T:g}, mu from {mu[0]:.3g} to {mu[1]:.3g}): change when dt is halved, orders max / L1",
+             time_study(case, more))
+        if case.Ns:
+            show(f"space (dt = {case.dt_space:g}" + (f" on the coarsest grid, then ~ h^{path}" if path else "") + "): "
+                 + ("error against the exact answer" if case.exact else "change when the grid is refined"), space_study(case, more, path))
+        print(f"  ({perf_counter() - start:.0f} s)\n", flush=True)
