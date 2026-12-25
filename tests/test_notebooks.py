@@ -142,7 +142,7 @@ def test_mixed_drop_separates_the_dyes_in_the_order_of_their_binding():
     assert sum(f[name + " bound"] for name in dyes).max() <= ns["sites"] * (1 + 1e-12)
     x, h, X, Y = __import__("helpers").make_grid(N)
     r2 = (X - 0.5)**2 + (Y - 0.5)**2
-    spread = {name: np.sum(paper.cell_areas(N) * (f[name] + f[name + " bound"]) * r2) / paper.total_water(f[name] + f[name + " bound"]) for name in dyes}
+    spread = {name: np.sum(paper.cell_areas(N).numpy() * (f[name] + f[name + " bound"]) * r2) / paper.total_water(f[name] + f[name + " bound"]) for name in dyes}
     K = {name: p["k_a"] / p["k_r"] for name, p in dyes.items()}
     by_binding = sorted(dyes, key=lambda name: K[name])           # weakest binder first
     print("    mean square distance from the centre: " + ", ".join(f"{name} (K = {K[name]:g}) {spread[name]:.4f}" for name in by_binding))

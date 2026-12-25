@@ -362,11 +362,20 @@ def side_by_side(runs, filename=None, times=None, fps=10, only=None, slices=Fals
     print(f"saved {len(images)} frames of {len(runs)} runs to {filename}")
 
 
+def _array(field):
+    """A field as a numpy array of floats, and a copy: what the pictures are made from.  The water notebooks' solver
+    (paper.py) computes with PyTorch tensors, perhaps on a GPU: those are brought back to the processor here."""
+    if hasattr(field, "detach"):                          # a tensor
+        field = field.detach().cpu().numpy()
+    return np.array(field, dtype=float)
+
+
 def simulate(fields0, step, dt, T, n_frames=100, live_view=False, rescale_colors=False, style=None, slice_y=None):
     """Run from t = 0 to t = T with step(fields) -> fields, and return a Run.
 
     About n_frames frames are kept, evenly spaced; the first is t = 0 and the last is the final state, so the
     last GIF frame and run.plot() always show the same thing.  Frames are copies, so a step may work in place.
+    The fields are arrays or PyTorch tensors, whichever step takes and gives; the frames kept are always arrays.
     style and slice_y say how the pictures are drawn (see Panels).
 
     The live view (if on) rescales its colours every redraw when rescale_colors is True.  Otherwise its scale
@@ -375,7 +384,7 @@ def simulate(fields0, step, dt, T, n_frames=100, live_view=False, rescale_colors
     n_steps = int(round(T / dt))
     keep_every = max(1, n_steps // n_frames)
     names = list(fields0)
-    fields = {name: np.array(fields0[name], dtype=float) for name in names}   # a copy: fields0 is never touched
+    fields = {name: _array(fields0[name]) for name in names}     # a copy: fields0 is never touched
 
     times = [0.0]
     kept = {name: [fields[name].copy()] for name in names}
@@ -387,12 +396,13 @@ def simulate(fields0, step, dt, T, n_frames=100, live_view=False, rescale_colors
         fields = step(fields)
         if n % keep_every == 0 or n == n_steps:
             times.append(n * dt)
+            frame = {name: _array(fields[name]) for name in names}     # copies
             for name in names:
-                kept[name].append(np.array(fields[name], dtype=float))   # a copy
+                kept[name].append(frame[name])
             seen = {name: (min(seen[name][0], lo), max(seen[name][1], hi))
-                    for name, (lo, hi) in field_limits(fields).items()}
+                    for name, (lo, hi) in field_limits(frame).items()}
             if view and (len(times) % 5 == 0 or n == n_steps):         # redraw about every 5th kept frame
-                view.update(fields, n * dt, None if rescale_colors else seen)
+                view.update(frame, n * dt, None if rescale_colors else seen)
     elapsed = perf_counter() - start
 
     frames = {name: np.array(kept[name]) for name in names}

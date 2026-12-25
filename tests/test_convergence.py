@@ -33,7 +33,7 @@ def test_orders_recover_a_known_rate():
     assert np.allclose(orders([8.0, 2.0, 0.5]), [2, 2]) and np.allclose(orders([3.0, 1.5]), [1])
 
 def test_sizes_are_the_largest_and_the_area_average():
-    from paper import cell_areas
+    from convergence import cell_areas
     d = np.zeros((5, 5)); d[2, 2] = -2.0                     # one inner point of 16 cells' worth of area
     assert np.allclose(sizes(d, cell_areas(5)), (2.0, 2.0 / 16))
 

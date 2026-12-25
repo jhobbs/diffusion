@@ -17,13 +17,20 @@ proportion to tol while the number of steps only doubles, so that change should 
 Each time table also gives mu = D_max dt / h^2, the step measured in units of the fastest time scale on the grid:
 the step is stable for any mu, but a nonlinear problem only shows its full order once mu is small enough.
 """
-import os, sys, warnings
+import inspect, os, sys, warnings
 from dataclasses import dataclass, field
 import numpy as np
+import torch
 from scipy.linalg import expm
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from helpers import make_grid
-from paper import Diffusivity, make_stepper, cell_areas, _takes_dyes
+from paper import Diffusivity, make_stepper
+import paper
+
+
+def cell_areas(N):
+    """paper.cell_areas as an array, to weigh differences between runs with."""
+    return paper.cell_areas(N).numpy()
 
 
 @dataclass
@@ -60,7 +67,7 @@ def run(case, N, dt, tol=None):
         warnings.simplefilter("ignore")
         for _ in range(steps):
             fields = step(fields)
-    return fields, step.info
+    return {name: value.numpy() for name, value in fields.items()}, step.info
 
 
 def solve(case, N, dt, tol=None):
@@ -108,11 +115,12 @@ def stiffness(case, N, dt):
     """mu = D_max dt / h^2 at the start: how many of the grid's fastest time scales one step spans."""
     start = case.start(N)
     w = start["w"]
-    if _takes_dyes(case.D_w):                           # a D_w that depends on the dyes wants their concentrations
-        D = case.D_w(w, {name: np.divide(start[name], w, out=np.zeros_like(w), where=w > 0) for name in case.dyes})
+    if len(inspect.signature(case.D_w).parameters) > 1:  # a D_w that depends on the dyes wants their concentrations
+        c = {name: torch.from_numpy(np.divide(start[name], w, out=np.zeros_like(w), where=w > 0)) for name in case.dyes}
+        D = case.D_w(torch.from_numpy(w), c)             # (the solver gives a diffusivity tensors, so this does too)
     else:
-        D = case.D_w(w)
-    return float(np.max(D)) * dt / (case.sheet / (N - 1))**2
+        D = case.D_w(torch.from_numpy(w))
+    return float(D.max()) * dt / (case.sheet / (N - 1))**2
 
 
 def space_study(case, more=0, path=0):
@@ -200,7 +208,7 @@ def _smooth_start(N):
     w = 0.2 + 0.5 * np.exp(-((X - .5)**2 + (Y - .5)**2) / (2 * 0.1**2))
     return {"w": w, "ink": w * (0.5 + 0.4 * np.tanh((X - 0.45) / 0.1)), "ink bound": 0 * w, "even": 0.3 * w}
 
-power = lambda w: 0.01 * np.maximum(w, 0)               # D_w = 0.01 w
+power = lambda w: 0.01 * w.clamp(min=0)               # D_w = 0.01 w
 
 smooth_water = Case(
     name="smooth water", about="D = 0.01 w, a bump on wet paper: second order in time and in space",
@@ -211,11 +219,12 @@ smooth_water = Case(
 
 # 4. The same water carrying a dye that also diffuses and binds.
 smooth_dye = Case(
-    name="smooth dye", about="dye carried by smooth water, diffusing and binding: second order in time, upwind in space",
+    name="smooth dye", about="dye carried by smooth water, diffusing and binding: second order in time and in space",
     start=lambda N: {k: v for k, v in _smooth_start(N).items() if k != "even"}, D_w=power, T=20.0,
     dyes={"ink": {"D_d": 1e-3, "k_a": 0.05, "k_r": 0.02}},
     N_time=33, dts=(0.5, 0.25, 0.125, 0.0625, 0.03125), Ns=(17, 33, 65, 129), dt_space=0.125,
-    expect={"time": {"ink": 1.85, "ink bound": 1.85}, "space": {"ink": 0.8, "ink bound": 0.8}, "tol": {"ink": 1.4, "ink bound": 1.4}})
+    expect={"time": {"ink": 1.85, "ink bound": 1.85}, "space": {"ink": 1.8, "ink bound": 1.8}, "tol": {"ink": 1.4, "ink bound": 1.4}})
+    # (with make_stepper's limiter=None, the upwind rule, the dye is first order in space: tests/test_paper.py checks that)
 
 
 # 5. Evenly dyed water: the dye must stay 0.3 w, and misses only because water and dye use different frozen matrices.
@@ -249,13 +258,14 @@ dome = Case(
     expect={"time": {"w": 1.7}, "space": {"w": 1.8}, "tol": {"w": 1.6}})          # in L1; at the edge itself (max) the grid gives order 1
 
 
-# 7. The dome carrying a dye that does not diffuse: exact too.
+# 7. The dome carrying a dye that does not diffuse: exact too.  (The space study needs a smaller dt than the dome's:
+#    at 0.025 the dye's time error, 4e-5, is already what is left at N = 129.)
 dome_dye = Case(
-    name="dome dye", about="dye carried by the spreading dome, D_d = 0: exact; upwind makes it first order",
+    name="dome dye", about="dye carried by the spreading dome, D_d = 0: exact; second order in L1 (the edge gives order 1 in max)",
     start=lambda N: _dome(N, 0.0), D_w=power, T=DOME["T"], dyes={"ink": {}},
     exact=lambda N: _dome(N, DOME["T"]),
-    N_time=33, dts=(0.2, 0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.025,
-    expect={"time": {"ink": 1.7}, "space": {"ink": 0.85}, "tol": {"ink": 1.6}})
+    N_time=33, dts=(0.2, 0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.00625,
+    expect={"time": {"ink": 1.7}, "space": {"ink": 1.7}, "tol": {"ink": 1.6}})
 
 
 # 8, 9. Three Gaussian bumps on LETd paper (5 cm sheet, SI units), below saturation and then at it: LETd is very
@@ -285,7 +295,7 @@ soaked_bumps = Case(
     name="soaked bumps", about="the same with saturated tops (mu in the hundreds): equal steps are only about first order "
                                "in time here (until mu ~ 1); adaptive steps are what fix it",
     start=lambda N: _three_bumps(N, 1.0), **_three,
-    expect={"time": {"w": 0.5, "cyan": 0.5}, "space": {"w": 1.8, "cyan": 1.0}, "tol": {"w": 1.5, "cyan": 1.5}})
+    expect={"time": {"w": 0.5, "cyan": 0.5}, "space": {"w": 1.8, "cyan": 1.4}, "tol": {"w": 1.5, "cyan": 1.5}})
 
 
 # 10, 11. The three-dyes notebook's problem: three domes on dry LETd paper.  LETd's D_w jumps from 0 on dry paper to
@@ -296,7 +306,8 @@ def _three_drops(N, peak):
 
 drops = Case(
     name="drops", about="three domes of peak 0.9 on dry LETd paper: the wet edge makes equal steps first order in time "
-                        "and the grid about first order; adaptive steps do better",
+                        "and the grid about first order until it resolves the edge (second order from N = 257: --more); "
+                        "adaptive steps do better",
     start=lambda N: _three_drops(N, 0.9), **_three,
     expect={"time": {"w": 0.9, "cyan": 1.2}, "space": {"w": 1.1, "cyan": 1.1}, "tol": {"w": 1.2, "cyan": 1.4}})
 
@@ -320,7 +331,7 @@ _two = {"ink": {"D_d": 1e-3, "k_a": 0.05, "k_r": 0.02}, "salt": {"D_d": 1e-3, "k
 shared_sites = Case(
     name="shared sites", about="two dyes binding to a limited number of sites (competitive adsorption)",
     D_w=power, dyes=_two, sites=0.15, **_coupled,
-    expect={"time": {"ink": 1.8, "ink bound": 1.8, "salt bound": 1.8}, "space": {"ink": 0.8, "ink bound": 0.8},
+    expect={"time": {"ink": 1.8, "ink bound": 1.8, "salt bound": 1.8}, "space": {"ink": 1.8, "ink bound": 1.8},
             "tol": {"ink": 1.4, "ink bound": 1.4}})
 
 # A dye whose diffusivity is proportional to its own concentration, in soaked still paper, spreads as the water's
@@ -339,14 +350,14 @@ dye_dome = Case(
 
 thick_water = Case(
     name="thick water", about="dye that slows the water, D_w = 0.01 w / (1 + 2 c): the water's order is kept",
-    D_w=lambda w, c: 0.01 * np.maximum(w, 0) / (1 + 2 * c["ink"]), dyes=_two, **_coupled,
-    expect={"time": {"w": 1.85, "ink": 1.85}, "space": {"w": 1.7, "ink": 0.8}, "tol": {"w": 1.4, "ink": 1.4}})
+    D_w=lambda w, c: 0.01 * w.clamp(min=0) / (1 + 2 * c["ink"]), dyes=_two, **_coupled,
+    expect={"time": {"w": 1.85, "ink": 1.85}, "space": {"w": 1.7, "ink": 1.8}, "tol": {"w": 1.4, "ink": 1.4}})
 
 cross_dyes = Case(
     name="cross", about="cross-diffusion: ink pushed away from salt, salt drawn to ink, water drawn to salt "
-                        "(the pushes are upwind, so first order in space, for the water too)",
+                        "(a pushed dye crosses a face at the face's concentration, like a carried one: second order)",
     D_w=power, dyes=_two, cross={("ink", "salt"): 2e-3, ("salt", "ink"): -1e-3, ("w", "salt"): -1e-3}, **_coupled,
-    expect={"time": {"w": 1.8, "ink": 1.8, "salt": 1.8}, "space": {"w": 0.8, "ink": 0.8, "salt": 0.7},
+    expect={"time": {"w": 1.8, "ink": 1.8, "salt": 1.8}, "space": {"w": 1.6, "ink": 1.8, "salt": 1.7},
             "tol": {"w": 1.4, "ink": 1.4, "salt": 1.4}})
 
 _bound3 = lambda fields: {**fields, **{name + " bound": 0 * fields["w"] for name in ("cyan", "magenta", "yellow")}}

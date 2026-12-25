@@ -1,34 +1,51 @@
-"""Tests for paper.py, the water-on-paper solver shared by the water notebooks.  Run from anywhere: python tests/test_paper.py"""
-import io, os, sys, contextlib, numpy as np, matplotlib
+"""Tests for paper.py, the water-on-paper solver shared by the water notebooks.  Run from anywhere: python tests/test_paper.py
+
+They use the solver only as the notebooks do: make_stepper and the helpers beside it, never the pieces inside it.
+What a run must do (follow an exact solution, conserve, stay >= 0, converge at its order) is checked on runs."""
+import io, os, sys, contextlib, numpy as np, torch, matplotlib
 matplotlib.use("Agg")
 import warnings; warnings.filterwarnings("ignore", "FigureCanvasAgg is non-interactive")
-from scipy.sparse import diags, kron, identity
+from scipy.sparse import diags
 repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, repo)
 from helpers import simulate, make_grid
-from paper import Diffusivity, assemble, make_stepper, cell_areas, total_water, report, gif_name, dye_matrix
+from paper import Diffusivity, make_stepper, total_water, report, gif_name
 import paper
+
+T64 = lambda a: torch.tensor(np.asarray(a, dtype=float))                # the solver's kind of field, from an array
+
+def cell_areas(N):
+    """paper.cell_areas as an array, to weigh the runs' kept frames (which are arrays) with."""
+    return paper.cell_areas(N).numpy()
 
 def neumann_S(N):
     h = 1 / (N - 1)
     S = diags([1, -2, 1], [-1, 0, 1], shape=(N, N), format="lil", dtype=float); S[0, 1] = 2; S[-1, -2] = 2
     return S.tocsr() / h**2
 
-def test_constant_D_gives_the_neumann_laplacian():
-    N, D0 = 12, 0.01
-    A = assemble(D0 * np.ones((N, N)), 1 / (N - 1)).toarray()
-    S, I = neumann_S(N), identity(N)
-    L = (D0 * (kron(S, I) + kron(I, S))).toarray()
-    assert np.allclose(A, L, rtol=1e-13, atol=0)
+def exact_diffusion(f0, D0, T):
+    """What constant diffusivity D0 makes of the field f0 (N, N) on the unit square after time T, on the grid (exactly)."""
+    lam, V = np.linalg.eig(neumann_S(f0.shape[0]).toarray()); lam, V = lam.real, V.real; Vi = np.linalg.inv(V)
+    return V @ (np.exp(T * D0 * (lam[:, None] + lam[None, :])) * (Vi @ f0 @ Vi.T)) @ V.T
+
+def test_constant_D_follows_the_exact_solution_from_any_start_however_long_the_step():
+    # an uneven start with no symmetry, so every point's link to each neighbour and the edges all matter
+    N, D0, T = 12, 0.01, 20.0
+    w0 = np.random.default_rng(0).uniform(0, 1, (N, N))
+    exact = exact_diffusion(w0, D0, T)
+    for dt in (20.0, 2.0, 0.5):                          # 20: about 200 of the grid's fastest time scales in one step
+        got = simulate({"w": w0}, make_stepper(N, dt, lambda w: D0 + 0 * w), dt, T).final["w"]
+        err = np.abs(got - exact).max()
+        print(f"    dt {dt:g}: {err:.1e} from exact")
+        assert err < 1e-11, dt
+    assert np.abs(exact - w0).max() > 0.3 and np.ptp(exact) > 1e-3     # it moved a lot and is not yet even
 
 def test_m0_matches_exact_linear_solution():
     N, D0, dt, T = 24, 0.01, 2.0, 50.0
     x, h, X, Y = make_grid(N)
     w0 = np.maximum(0, 1 - ((X - .5)**2 + (Y - .5)**2) / 0.1**2)
     run = simulate({"w": w0}, make_stepper(N, dt, lambda w: D0 + 0 * w), dt, T)
-    lam, V = np.linalg.eig(neumann_S(N).toarray()); lam, V = lam.real, V.real; Vi = np.linalg.inv(V)
-    exact = V @ (np.exp(T * D0 * (lam[:, None] + lam[None, :])) * (Vi @ w0 @ Vi.T)) @ V.T
-    err = np.abs(run.final["w"] - exact).max()
+    err = np.abs(run.final["w"] - exact_diffusion(w0, D0, T)).max()
     print(f"    m = 0 vs exact: {err:.1e}")
     assert err < 1e-10
 
@@ -36,7 +53,7 @@ def test_m1_drop_conserves_water_and_stays_in_0_1():
     N, dt, T = 32, 1.0, 40.0
     x, h, X, Y = make_grid(N)
     w0 = np.maximum(0, 1 - ((X - .5)**2 + (Y - .5)**2) / 0.15**2)
-    run = simulate({"w": w0}, make_stepper(N, dt, lambda w: 0.01 * np.maximum(w, 0)), dt, T)
+    run = simulate({"w": w0}, make_stepper(N, dt, lambda w: 0.01 * w.clamp(min=0)), dt, T)
     W, A = run.frames["w"], cell_areas(N)
     M = np.array([np.sum(A * w) for w in W])
     print(f"    mass drift {np.abs(M / M[0] - 1).max():.1e}, w in [{W.min():.1e}, {W.max():.6f}]")
@@ -49,7 +66,7 @@ def test_water_reaches_at_most_one_more_grid_point_per_step():
     N, dt, n = 32, 1.0, 5
     x, h, X, Y = make_grid(N)
     w0 = np.maximum(0, 1 - ((X - .5)**2 + (Y - .5)**2) / 0.15**2)
-    run = simulate({"w": w0}, make_stepper(N, dt, lambda w: 0.01 * np.maximum(w, 0)), dt, n * dt)
+    run = simulate({"w": w0}, make_stepper(N, dt, lambda w: 0.01 * w.clamp(min=0)), dt, n * dt)
     reach = binary_dilation(w0 > 0, generate_binary_structure(2, 1), iterations=n + 1)  # +1: the midpoint first step
     print(f"    after {n} steps: {(run.final['w'][~reach] != 0).sum()} wet points beyond {n + 1} rings, "
           f"{(run.final['w'] > 0).sum() - (w0 > 0).sum()} newly wet")
@@ -62,7 +79,7 @@ def letd(w):                       # the published LETd formula, written out ind
     return D_MAX * w**0.004569 / (w**0.004569 + 12930 * (1 - w)**1.505)
 
 def D_of(w, model, **kw):
-    return Diffusivity(model, **kw)(np.asarray(w, dtype=float))
+    return Diffusivity(model, **kw)(T64(w)).numpy()
 
 def test_letd_matches_the_published_formula():
     assert D_of(0.0, "LETd") == 0.0
@@ -96,8 +113,8 @@ def test_power_law_in_m2_per_s_on_a_5cm_sheet_matches_the_sheet_units_run():
     N, dt, T = 24, 0.5, 10.0
     x, h, X, Y = make_grid(N)
     w0 = np.maximum(0, 1 - ((X - .5)**2 + (Y - .5)**2) / 0.15**2)
-    old = simulate({"w": w0}, make_stepper(N, dt, lambda w: 0.01 * np.maximum(w, 0)), dt, T).final["w"]
-    new = simulate({"w": w0}, make_stepper(N, dt, lambda w: 2.5e-5 * np.maximum(w, 0), 0.05), dt, T).final["w"]
+    old = simulate({"w": w0}, make_stepper(N, dt, lambda w: 0.01 * w.clamp(min=0)), dt, T).final["w"]
+    new = simulate({"w": w0}, make_stepper(N, dt, lambda w: 2.5e-5 * w.clamp(min=0), 0.05), dt, T).final["w"]
     assert np.abs(new - old).max() < 1e-13
 
 def test_letd_drop_conserves_water_and_stays_in_its_starting_range():
@@ -117,7 +134,7 @@ def test_two_fresh_steppers_give_identical_runs():
     N, dt, T = 16, 1.0, 10.0
     x, h, X, Y = make_grid(N)
     w0 = np.maximum(0, 1 - ((X - .5)**2 + (Y - .5)**2) / 0.2**2)
-    D = lambda w: 0.01 * np.maximum(w, 0)
+    D = lambda w: 0.01 * w.clamp(min=0)
     r1 = simulate({"w": w0}, make_stepper(N, dt, D), dt, T)
     r2 = simulate({"w": w0}, make_stepper(N, dt, D), dt, T)
     assert np.array_equal(r1.frames["w"], r2.frames["w"])
@@ -126,7 +143,7 @@ def test_second_order_in_dt_on_a_smooth_case():
     N, T = 24, 20.0
     x, h, X, Y = make_grid(N)
     w0 = 0.2 + 0.5 * np.exp(-((X - .5)**2 + (Y - .5)**2) / (2 * 0.1**2))
-    D = lambda w: 0.01 * np.maximum(w, 0)
+    D = lambda w: 0.01 * w.clamp(min=0)
     sol = lambda dt: simulate({"w": w0}, make_stepper(N, dt, D), dt, T).final["w"]
     ref = sol(T / 5120)
     errs = [np.abs(sol(dt) - ref).max() for dt in (0.25, 0.125, 0.0625)]   # larger dt: still pre-asymptotic (stiff)
@@ -163,31 +180,57 @@ def test_report_gives_model_sheet_water_and_wet_area():
 # --- dyes ------------------------------------------------------------------------------------
 
 def bumpy_water(N, seed=0):
-    """Water with dry patches, nearly dry points and wet points, for checking matrix properties."""
+    """Water with dry patches, nearly dry points and wet points: as rough a start as a run can be given."""
     rng = np.random.default_rng(seed)
     w = rng.uniform(0, 1, (N, N)) ** 3
     w[rng.uniform(size=(N, N)) < 0.3] = 0.0                         # dry points
     w[rng.uniform(size=(N, N)) < 0.1] = 1e-300                      # nearly dry points
     return w
 
-def test_dye_matrix_keeps_dye_nonnegative_and_conserved_even_at_dry_points():
-    N, h = 10, 0.05 / 9
-    w = bumpy_water(N)
-    for D_d in (0.0, 5e-10, lambda W: 1e-9 * W):
-        B = dye_matrix(Diffusivity("LETd")(w), w, h, D_d).toarray()
-        assert np.all(np.isfinite(B))
-        off = B - np.diag(np.diag(B))
-        assert off.min() >= 0                                        # e^{tB} >= 0 elementwise: dye stays >= 0
-        a = cell_areas(N).ravel()
-        assert np.abs(a @ B).max() <= 1e-12 * np.abs(B).max() * a.max()      # columns sum to zero: dye conserved
-        assert np.abs(B).max() < 50 * np.abs(assemble(Diffusivity("LETd")(w), h).toarray()).max() + 1e-300 + 100 * 2e-9 / h**2
+def bumpy_dye(N, seed=0):
+    """A concentration with ups, downs and zeros."""
+    rng = np.random.default_rng(seed + 100)
+    c = rng.uniform(0, 1, (N, N)) ** 2
+    c[rng.uniform(size=(N, N)) < 0.15] = 0.0
+    return c
 
-def test_dye_matrix_moves_evenly_dyed_water_like_the_water():
-    N, h = 10, 0.05 / 9
-    w = bumpy_water(N, 1)
-    D = Diffusivity("LETd")(w)
-    B, A = dye_matrix(D, w, h, 5e-10), assemble(D, h)
-    assert np.allclose(B @ (0.3 * w.ravel()), 0.3 * (A @ w.ravel()), rtol=0, atol=1e-12 * np.abs(A @ w.ravel()).max())
+def totals(run, name):
+    """The total of a dye (dissolved and bound) in every kept frame, or of the water."""
+    bound = run.frames.get(name + " bound")
+    return np.array([total_water(d) + (0 if bound is None else total_water(bound[k])) for k, d in enumerate(run.frames[name])])
+
+def test_from_a_rough_start_with_dry_points_everything_stays_finite_nonnegative_and_conserved():
+    # dry points, points with 1e-300 of water, jumps everywhere, and steps far longer than the grid's time scales
+    N, dt, T = 10, 5.0, 30.0
+    w0 = bumpy_water(N)
+    fields = {"w": w0, "ink": bumpy_dye(N) * w0, "ink bound": 0 * w0, "x": bumpy_dye(N, 1) * w0}
+    for limiter in (None,) + paper.LIMITERS:
+        for D_d in (0.0, 5e-10, lambda W: 1e-9 * W):
+            for options in ({}, {"cross": {("ink", "x"): 1e-8, ("w", "x"): -1e-8}}, {"tol": 1e-3}):
+                dyes = {"ink": {"D_d": D_d, "k_a": 0.05, "k_r": 0.02}, "x": {"D_d": D_d}}
+                run = simulate(fields, make_stepper(N, dt, Diffusivity("LETd"), 0.05, dyes, limiter=limiter, **options), dt, T)
+                case = (limiter, D_d, options)
+                for name in ("w", "ink", "x"):
+                    tot = totals(run, name)
+                    assert np.all(np.isfinite(run.frames[name])), case
+                    assert run.frames[name].min() >= 0, case                         # exactly: never the least bit negative
+                    assert np.abs(tot / tot[0] - 1).max() < 1e-12, (case, name)
+                assert run.frames["ink bound"].min() >= 0, case
+                assert np.abs(run.final["ink"] - fields["ink"]).max() > 1e-3, case     # and the dye did move
+
+def test_evenly_dyed_water_stays_evenly_dyed_whatever_the_limiter():
+    # the dye must move exactly as the water does.  Water and dye are stepped with different frozen matrices, so the
+    # concentration drifts by a time-stepping error: small, and falling as the square of the step
+    N, T = 32, 8.0
+    w0, _ = three_drops(N)
+    def drift(dt, limiter):
+        run = simulate({"w": w0, "ink": 0.3 * w0}, make_stepper(N, dt, Diffusivity("LETd"), 0.05, {"ink": {"D_d": 5e-10}}, limiter=limiter), dt, T)
+        wet = run.final["w"] > 1e-3
+        return np.abs(run.final["ink"][wet] / run.final["w"][wet] - 0.3).max()
+    for limiter in (None,) + paper.LIMITERS:
+        coarse, fine = drift(0.1, limiter), drift(0.025, limiter)
+        print(f"    {limiter}: concentration off by {coarse:.1e} with dt = 0.1 and {fine:.1e} with dt = 0.025")
+        assert coarse < 3e-3 and fine < coarse / 8, limiter
 
 def test_dye_diffuses_like_the_heat_equation_in_evenly_wet_still_paper():
     N, D_d, dt, T = 16, 2e-3, 1.0, 20.0                              # unit square, w = 0.6 everywhere: no water flows
@@ -196,9 +239,7 @@ def test_dye_diffuses_like_the_heat_equation_in_evenly_wet_still_paper():
     d0 = 0.6 * np.exp(-((X - .3)**2 + (Y - .6)**2) / (2 * 0.1**2))
     fields = {"w": w0, "ink": d0, "ink bound": 0 * d0}
     run = simulate(fields, make_stepper(N, dt, lambda w: 0.01 * w, dyes={"ink": {"D_d": D_d}}), dt, T)
-    lam, V = np.linalg.eig(neumann_S(N).toarray()); lam, V = lam.real, V.real; Vi = np.linalg.inv(V)
-    exact = V @ (np.exp(T * D_d * (lam[:, None] + lam[None, :])) * (Vi @ d0 @ Vi.T)) @ V.T
-    err = np.abs(run.final["ink"] - exact).max()
+    err = np.abs(run.final["ink"] - exact_diffusion(d0, D_d, T)).max()
     print(f"    dye diffusion vs exact: {err:.1e}")
     assert err < 1e-10
     assert np.abs(run.final["w"] - w0).max() < 1e-14                     # still water stays still (up to rounding)
@@ -272,7 +313,7 @@ def test_dye_is_second_order_in_dt_on_a_smooth_case():
     x, h, X, Y = make_grid(N)
     w0 = 0.2 + 0.5 * np.exp(-((X - .5)**2 + (Y - .5)**2) / (2 * 0.1**2))
     d0 = w0 * (0.5 + 0.4 * np.tanh((X - 0.45) / 0.1))                 # smooth concentration across the bump
-    D = lambda w: 0.01 * np.maximum(w, 0)
+    D = lambda w: 0.01 * w.clamp(min=0)
     dyes = {"ink": {"D_d": 1e-3, "k_a": 0.05, "k_r": 0.02}}
     sol = lambda dt: simulate({"w": w0, "ink": d0, "ink bound": 0 * d0}, make_stepper(N, dt, D, dyes=dyes), dt, T).final["ink"]
     ref = sol(T / 5120)
@@ -313,8 +354,7 @@ def test_with_a_tol_each_call_still_advances_exactly_dt():
     w0 = np.maximum(0, 1 - ((X - .5)**2 + (Y - .5)**2) / 0.1**2)
     step = make_stepper(N, dt, lambda w: D0 + 0 * w, tol=1e-4)
     run = simulate({"w": w0}, step, dt, T)
-    lam, V = np.linalg.eig(neumann_S(N).toarray()); lam, V = lam.real, V.real; Vi = np.linalg.inv(V)
-    exact = V @ (np.exp(T * D0 * (lam[:, None] + lam[None, :])) * (Vi @ w0 @ Vi.T)) @ V.T
+    exact = exact_diffusion(w0, D0, T)
     err = np.abs(run.final["w"] - exact).max()
     print(f"    {step.info['substeps']} substeps for {run.n_steps} steps, vs exact: {err:.1e}")
     assert step.info["substeps"] > run.n_steps                          # it did split
@@ -382,6 +422,123 @@ def test_report_says_how_the_steps_were_split():
     text = out.getvalue()
     assert f"{step.info['substeps']} adaptive steps" in text and "tol = 0.001" in text, text
 
+# --- starts shared by the tests below: a drop off centre, holding two dyes
+
+def dome_fields(N, binding=True):
+    x, h, X, Y = make_grid(N)
+    w0 = paper.dome(X, Y, 0.45, 0.55, 0.2)
+    fields = {"w": w0, "a": 0.6 * w0, "b": 0.4 * w0}
+    if binding:
+        fields.update({"a bound": 0 * w0, "b bound": 0 * w0})
+    return fields
+
+def uneven_dome_fields(N):
+    """dome_fields without binding, with dye a at a concentration that changes across the drop."""
+    fields = dome_fields(N, binding=False)
+    x, h, X, Y = make_grid(N)
+    fields["a"] = fields["w"] * (0.5 + 0.4 * np.tanh((X - 0.45) / 0.05))
+    return fields
+
+def test_a_sheet_with_nothing_on_it_stays_as_it_is():
+    N = 12
+    fields = {"w": np.zeros((N, N)), "ink": np.zeros((N, N)), "ink bound": np.zeros((N, N))}
+    for tol in (None, 1e-4):
+        step = make_stepper(N, 1.0, Diffusivity("LETd"), 0.05, {"ink": {"D_d": 5e-10, "k_a": 0.1, "k_r": 0.02}}, tol=tol)
+        out = step(step(fields))
+        assert all(np.array_equal(out[name].numpy(), fields[name]) for name in fields), tol
+
+# --- second order in space for the dyes: the water carries a dye at the concentration on the face it crosses,
+#     not at that of the point it leaves (upwind, first order).  make_stepper's limiter
+
+def smooth_dyed_water(N):
+    x, h, X, Y = make_grid(N)
+    w = 0.2 + 0.5 * np.exp(-((X - .5)**2 + (Y - .5)**2) / (2 * 0.1**2))
+    return {"w": w, "ink": w * (0.5 + 0.4 * np.tanh((X - 0.45) / 0.1))}
+
+def space_orders(limiter, Ns=(17, 33, 65), dt=0.25, T=20.0):
+    D = lambda w: 0.01 * w.clamp(min=0)
+    ink = []
+    for N in Ns:
+        step = make_stepper(N, dt, D, dyes={"ink": {"D_d": 1e-3}}, limiter=limiter)
+        s = (N - 1) // (Ns[0] - 1)
+        ink.append(simulate(smooth_dyed_water(N), step, dt, T).final["ink"][::s, ::s])
+    change = [np.abs(a - b).mean() for a, b in zip(ink, ink[1:])]         # each grid against the next, at the coarsest's points
+    return np.log2(change[0] / change[1])
+
+def test_the_dyes_are_second_order_in_space_and_first_order_with_the_upwind_rule():
+    upwind = space_orders(None)
+    print(f"    upwind: order {upwind:.2f}")
+    assert 0.7 < upwind < 1.4
+    for limiter in paper.LIMITERS:
+        p = space_orders(limiter)
+        print(f"    {limiter}: order {p:.2f}")
+        assert p > 1.8, limiter
+
+def test_the_default_is_the_first_of_the_limiters_and_not_the_upwind_rule():
+    N, dt, T = 24, 2.0, 12.0
+    fields = uneven_dome_fields(N)
+    go = lambda **kw: simulate(fields, make_stepper(N, dt, Diffusivity("LETd"), 0.05, {"a": {}, "b": {}}, **kw), dt, T).final["a"]
+    assert np.array_equal(go(), go(limiter=paper.LIMITERS[0]))
+    assert not np.array_equal(go(), go(limiter=None))
+
+def test_runs_with_a_limiter_conserve_the_dyes_and_keep_them_nonnegative():
+    N, dt, T = 40, 2.0, 60.0
+    fields = dome_fields(N)
+    dyes = {"a": {"D_d": 5e-10, "k_a": 0.05, "k_r": 0.02}, "b": {"D_d": 5e-10}}
+    D = Diffusivity("LETd")
+    for limiter in paper.LIMITERS:
+        for tol in (None, 1e-4):
+            run = simulate(fields, make_stepper(N, dt, D, 0.05, dyes, tol=tol, limiter=limiter), dt, T)
+            W = run.frames["w"]
+            M = np.array([total_water(w) for w in W])
+            assert np.abs(M / M[0] - 1).max() < 1e-12 and W.min() >= 0 and W.max() <= 1 + 1e-12
+            for n in dyes:
+                tot = np.array([total_water(d) + total_water(b) for d, b in zip(run.frames[n], run.frames[n + " bound"])])
+                assert np.abs(tot / tot[0] - 1).max() < 1e-12, (limiter, tol, n)
+                assert min(run.frames[n].min(), run.frames[n + " bound"].min()) >= 0, (limiter, tol, n)
+
+def test_the_water_is_the_same_whatever_the_limiter():
+    N, dt, T = 32, 2.0, 20.0
+    fields = dome_fields(N, binding=False)
+    dyes = {"a": {"D_d": 5e-10}, "b": {"D_d": 5e-10}}
+    D = Diffusivity("LETd")
+    runs = [simulate(fields, make_stepper(N, dt, D, 0.05, dyes, tol=1e-4, limiter=limiter), dt, T) for limiter in (None, "koren")]
+    assert np.array_equal(runs[0].frames["w"], runs[1].frames["w"])
+    assert not np.array_equal(runs[0].frames["a"], runs[1].frames["a"])
+
+def test_a_turned_or_mirrored_sheet_gives_the_turned_or_mirrored_answer():
+    N, dt, T = 24, 2.0, 20.0
+    x, h, X, Y = make_grid(N)
+    w0 = np.minimum(paper.dome(X, Y, 0.4, 0.55, 0.22) + paper.dome(X, Y, 0.62, 0.4, 0.15), 1.0)
+    fields = {"w": w0, "a": w0 * (0.5 + 0.4 * np.tanh((X - 0.45) / 0.05)), "b": w0 * (0.5 + 0.4 * np.sin(9 * Y))}
+    dyes = {"a": {"D_d": 5e-10}, "b": {"D_d": 2e-9}}
+    D = Diffusivity("LETd")
+    go = lambda f: simulate(f, make_stepper(N, dt, D, 0.05, dyes, tol=1e-4), dt, T).final
+    straight = go(fields)
+    for turn in (lambda a: a.T, lambda a: a[::-1], lambda a: a[:, ::-1]):
+        turned = go({n: np.ascontiguousarray(turn(v)) for n, v in fields.items()})
+        for n in fields:
+            assert np.abs(turned[n] - turn(straight[n])).max() < 1e-11, n
+
+def test_unknown_limiter_raises_when_the_stepper_is_made():
+    try:
+        make_stepper(8, 1.0, Diffusivity("LETd"), dyes={"a": {}}, limiter="sharpest")
+    except ValueError as e:
+        assert "sharpest" in str(e) and "koren" in str(e)
+    else:
+        raise AssertionError("expected ValueError")
+
+def test_dyes_with_the_same_parameters_are_each_limited_by_their_own_concentration():
+    # two dyes with equal parameters and different shapes: each must come out as it does alone
+    N, dt, T = 24, 2.0, 12.0
+    f = dome_fields(N, binding=False)
+    x, h, X, Y = make_grid(N)
+    f["b"] = f["w"] * (0.5 + 0.4 * np.tanh((X - 0.45) / 0.05))
+    D = Diffusivity("LETd")
+    both = simulate(f, make_stepper(N, dt, D, 0.05, {"a": {"D_d": 5e-10}, "b": {"D_d": 5e-10}}), dt, T).final
+    alone = simulate({"w": f["w"], "b": f["b"]}, make_stepper(N, dt, D, 0.05, {"b": {"D_d": 5e-10}}), dt, T).final
+    assert np.array_equal(both["b"], alone["b"])
+
 # --- shared pieces of the notebooks: the drop, and an ink's effect on diffusion
 
 def test_dome_is_peak_at_its_centre_and_dry_from_its_radius_out():
@@ -393,21 +550,25 @@ def test_dome_is_peak_at_its_centre_and_dry_from_its_radius_out():
     assert np.array_equal(paper.dome(X, Y, 0.5, 0.25, 0.2), w / 0.8 * 1.0) or np.allclose(paper.dome(X, Y, 0.5, 0.25, 0.2), w / 0.8, rtol=1e-15)
 
 def test_pore_diffusivity_is_millington_quirk_slowed_by_the_inks_viscosity():
-    w = np.array([0.0, 0.25, 1.0])
-    c = {"a": np.array([0.0, 0.5, 1.0]), "b": np.array([0.0, 0.5, 0.5])}
+    w = T64([0.0, 0.25, 1.0])
+    c = {"a": T64([0.0, 0.5, 1.0]), "b": T64([0.0, 0.5, 0.5])}
     D = paper.pore_diffusivity(4e-10, porosity=0.68)
-    assert paper._takes_dyes(D)
     assert np.allclose(D(w, c), 4e-10 * 0.68**(1 / 3) * w**(7 / 3), rtol=1e-14)
     thick = paper.pore_diffusivity(4e-10, porosity=0.68, thicken=0.2)
     assert np.allclose(thick(w, c), D(w, c) / (1 + 0.2 * (c["a"] + c["b"])), rtol=1e-14)
+    fields = uneven_dome_fields(16)                                        # in a run the solver gives it the concentrations
+    go = lambda D_d: simulate(fields, make_stepper(16, 2.0, Diffusivity("LETd"), 0.05, {"a": {"D_d": D_d}, "b": {}}), 2.0, 8.0).final["a"]
+    assert not np.array_equal(go(thick), go(D)) and not np.array_equal(go(D), go(0.0))
 
 def test_thickened_water_is_slower_by_the_inks_viscosity_and_keeps_the_papers_name():
     D = Diffusivity("LETd")
     thick = paper.thickened(D, 0.2)
-    w = np.array([0.1, 0.5, 0.99])
-    c = {"a": np.array([0.0, 0.5, 1.0]), "b": np.array([0.0, 0.5, 0.5])}
-    assert paper._takes_dyes(thick)
-    assert np.allclose(thick(w, c), D(w) / (1 + 0.2 * (c["a"] + c["b"])), rtol=1e-14)
+    w = T64([0.1, 0.5, 0.99])
+    c = {"a": T64([0.0, 0.5, 1.0]), "b": T64([0.0, 0.5, 0.5])}
+    assert torch.is_tensor(thick(w, c)) and np.allclose(thick(w, c), D(w) / (1 + 0.2 * (c["a"] + c["b"])), rtol=1e-14)
+    fields = uneven_dome_fields(16)                                        # in a run the solver gives it the concentrations
+    go = lambda D_w: simulate(fields, make_stepper(16, 2.0, D_w, 0.05, {"a": {}, "b": {}}), 2.0, 8.0).final["w"]
+    assert not np.array_equal(go(thick), go(D))
     assert "LETd" in thick.label and "0.2" in thick.label and thick.tag.startswith("LETd")
     assert gif_name("x", thick, 0.05, 8, 1, 2).startswith("x_LETd")
     plain = paper.thickened(D, 0.0)
@@ -510,7 +671,7 @@ def test_dye_can_change_how_fast_the_water_spreads():
     # evenly dyed water whose dye halves D_w: the water then moves exactly as undyed water does in half the time
     N, dt, T, c0 = 24, 0.25, 10.0, 0.5
     w0 = 0.2 + 0.6 * spot(N)
-    paper = lambda w: 0.01 * np.maximum(w, 0)
+    paper = lambda w: 0.01 * w.clamp(min=0)
     thick = lambda w, c: paper(w) / (1 + 2 * c["ink"])                 # 1 / (1 + 2 * 0.5) = 1/2
     dyed = simulate({"w": w0, "ink": c0 * w0}, make_stepper(N, dt, thick, dyes={"ink": {}}), dt, T).final["w"]
     half = simulate({"w": w0}, make_stepper(N, dt / 2, paper), dt / 2, T / 2).final["w"]
@@ -624,7 +785,7 @@ def test_coupled_runs_are_second_order_in_dt():
     x, h, X, Y = make_grid(N)
     fields = {"w": w0, "a": w0 * (0.5 + 0.4 * np.tanh((X - 0.45) / 0.15)), "a bound": 0 * w0,
               "b": w0 * 0.4 * spot(N, 0.4, 0.6, 0.2), "b bound": 0 * w0}
-    D_w = lambda w, c: 0.01 * np.maximum(w, 0) / (1 + c["a"])
+    D_w = lambda w, c: 0.01 * w.clamp(min=0) / (1 + c["a"])
     dyes = {"a": {"D_d": lambda w, c: 1e-3 * (1 + c["b"]), "k_a": 0.1, "k_r": 0.05}, "b": {"D_d": 1e-3, "k_a": 0.2, "k_r": 0.05}}
     cross = {("a", "b"): 2e-3, ("b", "a"): -1e-3, ("w", "b"): -1e-3}
     def at(dt):
@@ -649,6 +810,124 @@ def test_adaptive_steps_watch_the_dyes_when_the_dyes_matter():
         print(f"    tol {tol:g}: {step.info['substeps']} steps, bound dye off by {errs[-1]:.1e}")
         assert step.info["substeps"] > 5
     assert errs[1] < 1e-3 and errs[1] < 0.1 * errs[0]
+
+# --- amounts of very different sizes side by side: nothing may cancel, so tiny amounts are as accurate as large ones
+
+def test_tiny_amounts_of_water_are_moved_as_accurately_as_large_ones():
+    N, D0, dt, T = 12, 0.01, 10.0, 40.0
+    rng = np.random.default_rng(2)
+    w0 = rng.uniform(0.1, 1, (N, N))
+    go = lambda start: simulate({"w": start}, make_stepper(N, dt, lambda w: D0 + 0 * w), dt, T).final["w"]
+    assert np.allclose(go(1e-250 * w0), 1e-250 * go(w0), rtol=1e-12, atol=0)
+    mixed = w0 * 10.0 ** rng.integers(-250, 1, (N, N))                   # from 1e-250 to 1 side by side, and dry points
+    mixed[rng.uniform(size=(N, N)) < 0.2] = 0.0
+    got = go(mixed)
+    assert got.min() >= 0
+    assert abs(total_water(got) / total_water(mixed) - 1) < 1e-13
+    assert np.abs(got - exact_diffusion(mixed, D0, T)).max() < 1e-12
+
+def test_a_trace_of_dye_is_carried_exactly_like_a_lot_of_it():
+    # the dyes do not act on each other or on the water here, so 1e-200 of the dye must do 1e-200 of what the dye does
+    N, dt, T = 24, 2.0, 20.0
+    fields = dome_fields(N)
+    x, h, X, Y = make_grid(N)
+    fields["a"] = fields["w"] * (0.5 + 0.4 * np.tanh((X - 0.45) / 0.05))
+    dyes = {"a": {"D_d": 5e-10, "k_a": 0.05, "k_r": 0.02}, "b": {"D_d": 5e-10}}
+    go = lambda f: simulate(f, make_stepper(N, dt, Diffusivity("LETd"), 0.05, dyes, tol=1e-4), dt, T).final
+    much, trace = go(fields), go({**fields, "a": 1e-200 * fields["a"]})
+    for name in ("a", "a bound"):
+        assert trace[name].min() >= 0
+        assert np.allclose(trace[name], 1e-200 * much[name], rtol=1e-9, atol=0), name
+    assert np.array_equal(trace["b"], much["b"]) and np.array_equal(trace["w"], much["w"])
+
+# --- where and how it is computed: make_stepper's device and precision.  The fields are PyTorch tensors
+
+def test_a_step_gives_new_tensors_and_leaves_the_fields_it_was_given_alone():
+    N = 16
+    dyes = {"a": {"k_a": 0.05, "k_r": 0.02}, "b": {}}
+    fields = {name: T64(value) for name, value in dome_fields(N).items()}
+    before = {name: value.clone() for name, value in fields.items()}
+    step = make_stepper(N, 2.0, Diffusivity("LETd"), 0.05, dyes)
+    once = step(fields)
+    for name in fields:
+        assert torch.is_tensor(once[name]) and once[name].shape == (N, N) and once[name].dtype == torch.float64, name
+        assert once[name] is not fields[name] and torch.equal(fields[name], before[name]), name
+    kept = {name: value.clone() for name, value in once.items()}
+    twice = step(once)
+    for name in fields:
+        assert torch.equal(once[name], kept[name]), name                 # stepping on does not change what it returned
+    kept = {name: value.clone() for name, value in twice.items()}
+    for value in twice.values():                                          # and what it returned is the caller's to change:
+        value[:] = 0.0                                                    #   the stepper's memory of the run is not touched by it
+    again = make_stepper(N, 2.0, Diffusivity("LETd"), 0.05, dyes)
+    thrice, want = step(kept), again(again(again(fields)))
+    assert all(torch.equal(thrice[name], want[name]) for name in fields)
+
+def test_the_arrays_of_the_grid_lists_and_views_of_tensors_are_taken_too():
+    N = 12
+    x, h, X, Y = make_grid(N)
+    w0 = paper.dome(X, Y, 0.4, 0.55, 0.3)                                 # an array, as the notebooks make it
+    assert isinstance(w0, np.ndarray)
+    go = lambda w: make_stepper(N, 2.0, Diffusivity("LETd"), 0.05)({"w": w})["w"]
+    want = go(T64(w0))
+    for given in (w0, w0.tolist(), np.asfortranarray(w0), T64(w0.T).T):
+        assert torch.equal(go(given), want)
+    assert torch.equal(paper.dome(T64(X), T64(Y), 0.4, 0.55, 0.3), T64(w0))  # and a drop on a grid of tensors is a tensor
+
+def test_single_precision_gives_nearly_the_same_run_and_says_so():
+    N, dt, T = 32, 2.0, 40.0
+    fields = dome_fields(N)
+    dyes = {"a": {"D_d": 5e-10, "k_a": 0.05, "k_r": 0.02}, "b": {"D_d": 5e-10}}
+    runs = {}
+    for precision in ("float64", "float32"):
+        step = make_stepper(N, dt, Diffusivity("LETd"), 0.05, dyes, tol=1e-4, precision=precision)
+        runs[precision] = simulate(fields, step, dt, T)
+        assert step.info["precision"] == precision and step.info["device"] == "cpu"
+    single = runs["float32"]
+    worst = max(np.abs(single.final[n] - runs["float64"].final[n]).max() for n in fields)
+    drift = max(np.abs(totals(single, n) / totals(single, n)[0] - 1).max() for n in ("w", "a", "b"))
+    print(f"    float32 against float64: fields differ by at most {worst:.1e}, totals drift by at most {drift:.1e}")
+    assert 0 < worst < 1e-4 and drift < 1e-4
+    assert min(single.frames[n].min() for n in fields) >= 0              # still never negative
+
+def gpu():
+    """The name of a GPU PyTorch can use on this machine, or None."""
+    found = torch.accelerator.current_accelerator() if torch.accelerator.is_available() else None
+    return None if found is None else found.type
+
+def test_a_gpu_gives_the_same_run():
+    device = gpu()
+    if device is None:
+        print("    no GPU that PyTorch can use here: not tested")
+        return
+    N, dt, T = 32, 2.0, 20.0
+    fields = dome_fields(N)
+    dyes = {"a": {"D_d": lambda w, c: 5e-10 * (1 + c["b"]), "k_a": 0.05, "k_r": 0.02}, "b": {"D_d": 5e-10}}
+    options = dict(tol=1e-4, sites=0.2, cross={("a", "b"): 2e-8})
+    go = lambda **kw: simulate(fields, make_stepper(N, dt, Diffusivity("LETd"), 0.05, dyes, **options, **kw), dt, T)
+    on_cpu = go()
+    for precision, close in (("float32", 1e-4), ("float64", 1e-11)):
+        try:
+            step = make_stepper(N, dt, Diffusivity("LETd"), 0.05, dyes, device=device, precision=precision, **options)
+        except ValueError as e:                                           # some GPUs have no double precision
+            print(f"    {device} {precision}: not available here ({str(e)[:60]}...)")
+            continue
+        run = simulate(fields, step, dt, T)
+        worst = max(np.abs(run.final[n] - on_cpu.final[n]).max() for n in fields)
+        print(f"    {device} {precision}: differs from the processor's float64 run by at most {worst:.1e}")
+        assert worst < close, precision
+        assert step.info["device"].startswith(device)
+        out = step({name: T64(value) for name, value in fields.items()})         # a step's own answer stays on the GPU
+        assert all(value.device.type == device for value in out.values())
+
+def test_unknown_device_or_precision_raises_when_the_stepper_is_made():
+    for options, word in (({"precision": "float16"}, "float16"), ({"device": "abacus"}, "abacus")):
+        try:
+            make_stepper(8, 1.0, Diffusivity("LETd"), **options)
+        except ValueError as e:
+            assert word in str(e), e
+        else:
+            raise AssertionError(f"expected ValueError for {options}")
 
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
