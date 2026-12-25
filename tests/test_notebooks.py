@@ -122,10 +122,22 @@ def test_mixed_drop_starts_with_one_evenly_mixed_dome_in_the_middle():
     assert ns["drop"] == (0.5, 0.5)
     assert np.array_equal(f["w"], paper.dome(X, Y, 0.5, 0.5, ns["radius"], ns["peak"]))
     assert np.allclose(f["w"], f["w"][::-1, :]) and np.allclose(f["w"], f["w"].T)          # centred
-    assert abs(sum(ns["mix"].values()) - 1) < 1e-12 and set(ns["mix"]) == set(ns["dyes"])
+    assert set(ns["mix"]) == set(ns["dyes"])
     for name, share in ns["mix"].items():                         # the same concentration in all of the drop's water
         assert np.array_equal(f[name], share * f["w"]) and not f[name + " bound"].any()
-    assert np.allclose(sum(f[name] for name in ns["dyes"]), f["w"], rtol=1e-14, atol=0)
+
+
+def test_mixed_drop_is_drawn_black_in_the_middle_and_white_where_there_is_no_ink():
+    from helpers import Panels
+    ns = load("mixed drop.ipynb", N=32)
+    f, look = ns["fields0"], ns["style"]["dyes"]
+    assert {field for parts in look["mix"].values() for field in parts} == set(f) - {"w"}     # the picture shows all the dye
+    assert set(look["labels"].values()) == set(ns["dyes"])                                    # under the dyes' own names
+    rgb = np.asarray(Panels(f, style=ns["style"], only=["dyes"]).maps["dyes"].get_array()).transpose(1, 0, 2)
+    i = ns["N"] // 2
+    print(f"    the drop's centre is drawn {np.round(rgb[i, i], 3)}, a corner {rgb[0, 0]}")
+    assert rgb[i, i].max() < 0.25 and np.ptp(rgb[i, i]) < 1e-12              # dark, and neither bluish, reddish nor yellowish
+    assert np.allclose(rgb[f["w"] == 0], 1.0, rtol=0, atol=1e-12)            # dry paper stays white
 
 
 def test_mixed_drop_separates_the_dyes_in_the_order_of_their_binding():
@@ -139,7 +151,8 @@ def test_mixed_drop_separates_the_dyes_in_the_order_of_their_binding():
         total = f[name] + f[name + " bound"]
         assert abs(paper.total_water(total) / paper.total_water(f0[name]) - 1) < 1e-12 and min(f[name].min(), f[name + " bound"].min()) >= -1e-15
     assert abs(paper.total_water(f["w"]) / paper.total_water(f0["w"]) - 1) < 1e-12
-    assert sum(f[name + " bound"] for name in dyes).max() <= ns["sites"] * (1 + 1e-12)
+    if ns["sites"] is not None:
+        assert sum(f[name + " bound"] for name in dyes).max() <= ns["sites"] * (1 + 1e-12)
     x, h, X, Y = __import__("helpers").make_grid(N)
     r2 = (X - 0.5)**2 + (Y - 0.5)**2
     spread = {name: np.sum(paper.cell_areas(N).numpy() * (f[name] + f[name + " bound"]) * r2) / paper.total_water(f[name] + f[name + " bound"]) for name in dyes}

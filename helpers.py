@@ -56,6 +56,16 @@ def _mix_colours(amounts, colours, scales, gamma):
     return rgb
 
 
+def _absorb_colours(amounts, colours):
+    """Inks on white paper, by the law of absorption: an amount a of a dye (in absorbance units) lets through
+    10^(-a) of the light its colour doesn't reflect, and all of the rest; overlapping dyes multiply.  The light
+    that is left is then turned into the numbers a screen takes (the sRGB curve), so 1 of every dye looks as dark
+    as paper that reflects a tenth of the light."""
+    absorbed = sum(np.maximum(a, 0.0)[..., None] * (1.0 - np.asarray(colour)) for a, colour in zip(amounts, colours))
+    light = 10.0 ** (-absorbed)
+    return np.clip(np.where(light <= 0.0031308, 12.92 * light, 1.055 * light ** (1 / 2.4) - 0.055), 0.0, 1.0)
+
+
 class Panels:
     """One map per field, each with its own colour bar.  With slice_y, each map is followed by a line plot
     of that field along y = slice_y (the grid line nearest it), whose vertical range matches the colour bar.
@@ -72,6 +82,11 @@ class Panels:
         "scale":   the amount that shows a dye at full strength (default 1); with rescale_colors, each
                    picture uses its own largest amount of each dye instead
         "gamma":   colour stretch, as above
+        "absorbs": True: the amounts are absorbances, and the picture is what the paper would look like: a dye
+                   lets through 10^(-amount) of the light its colour doesn't reflect (so a dye that absorbs red
+                   light is given as "cyan").  scale then only sets the range of the slice plot, gamma is not
+                   used, and the picture is the same with or without rescale_colors
+        "labels":  {colour: name}: what to call each dye in the slice plot (default: its colour)
         "outline": (field, value): draw a line on the picture where that field equals the value
         "title":   what to call the picture in its title (default: the style entry's name)
     The slice plot of a mix has one line per dye, in (a darker shade of) its colour.
@@ -146,7 +161,7 @@ class Panels:
         self.map_axes[name] = ax
         if lax is not None:
             ax.axhline(self.x[self.j], color="0.5", lw=0.8, ls="--")
-            self.lines[name] = [lax.plot(self.x, 0 * self.x, color=0.75 * np.asarray(to_rgb(colour)), label=str(colour))[0]
+            self.lines[name] = [lax.plot(self.x, 0 * self.x, color=0.75 * np.asarray(to_rgb(colour)), label=look.get("labels", {}).get(colour, str(colour)))[0]
                                 for colour in look["mix"]]
             lax.set_xlim(0, 1); lax.set_xlabel("$x$"); lax.grid(alpha=0.3); lax.legend(fontsize="small")
             self.line_axes[name] = lax
@@ -156,7 +171,8 @@ class Panels:
         amounts = [sum(_square(fields[part]) for part in parts) for parts in look["mix"].values()]
         scale = look.get("scale", 1.0)
         scales = [(a.max() if a.max() > 0 else 1.0) if rescale else scale for a in amounts]
-        rgb = _mix_colours(amounts, [to_rgb(c) for c in look["mix"]], scales, look.get("gamma", 1))
+        colours = [to_rgb(c) for c in look["mix"]]
+        rgb = _absorb_colours(amounts, colours) if look.get("absorbs") else _mix_colours(amounts, colours, scales, look.get("gamma", 1))
         self.maps[name].set_data(rgb.transpose(1, 0, 2))
         self.map_axes[name].set_title(f"{look.get('title', name)}, t = {t:g}")
         if self.outlines[name] is not None:

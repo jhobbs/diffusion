@@ -137,6 +137,36 @@ def test_mix_scale_gamma_and_rescale():
     rgb = np.asarray(p.maps["dyes"].get_array()).transpose(1, 0, 2)
     assert np.allclose(rgb[only_cyan], [0.0, 1.0, 1.0])
 
+def on_screen(light):
+    """The standard (sRGB) curve from an amount of light, 0 to 1, to the number a screen takes for it."""
+    return np.where(light <= 0.0031308, 12.92 * light, 1.055 * light ** (1 / 2.4) - 0.055)
+
+def test_mix_can_draw_dyes_by_the_light_they_absorb():
+    fields, style, X, Y = dyed_paper()                                  # an amount of 1 of each dye where it is
+    style["dyes"].update(absorbs=True, labels={"cyan": "the blue dye"})
+    p = Panels(fields, style=style, slice_y=0.1, clims=field_limits(fields))
+    picture = lambda: np.asarray(p.maps["dyes"].get_array()).transpose(1, 0, 2)
+    only_cyan, both = (X < 0.5) & (Y > 0.25) & (Y < 0.5), (X < 0.5) & (Y < 0.25)
+    tenth = float(on_screen(0.1))
+    assert np.allclose(picture()[X > 0.5], 1.0)                         # no dye: white paper
+    assert np.allclose(picture()[only_cyan], [tenth, 1.0, 1.0])         # 1 of cyan lets a tenth of the red light through
+    assert np.allclose(picture()[both], [tenth, 1.0, tenth])            # and yellow over it a tenth of the blue
+    assert 0.3 < tenth < 0.4                                            # (a tenth of the light is not a tenth of the number)
+    assert [line.get_label() for line in p.lines["dyes"]] == ["the blue dye", "yellow"]
+    double = {k: 2 * v if k != "w" else v for k, v in fields.items()}
+    for clims in (field_limits(double), None):                          # twice the dye: a hundredth of the light,
+        p.show(double, 1.0, clims)                                      #   whether or not the colours are rescaled
+        assert np.allclose(picture()[only_cyan], [float(on_screen(0.01)), 1.0, 1.0])
+
+def test_equal_absorbances_of_cyan_magenta_and_yellow_make_grey_and_plenty_makes_black():
+    N = 8
+    x, h, X, Y = make_grid(N)
+    for amount, darkest in ((0.3, 1.0), (1.5, 0.21), (4.0, 0.002)):
+        fields = {name: amount + 0 * X for name in ("b", "r", "y")}
+        style = {"ink": {"mix": {"cyan": ["b"], "magenta": ["r"], "yellow": ["y"]}, "absorbs": True}}
+        rgb = np.asarray(Panels(fields, style=style).maps["ink"].get_array())
+        assert np.allclose(rgb, rgb[0, 0, 0]) and rgb.max() < darkest, amount       # the same in red, green and blue
+
 def test_mix_outline_follows_another_field():
     fields, style, X, Y = dyed_paper()
     style["dyes"]["outline"] = ("w", 0.5)
