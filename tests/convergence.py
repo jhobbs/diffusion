@@ -16,6 +16,17 @@ Adaptive steps (make_stepper's tol): the solutions with tol and tol / 4 are comp
 proportion to tol while the number of steps only doubles, so that change should shrink 4-fold per row: "order 2".
 Each time table also gives mu = D_max dt / h^2, the step measured in units of the fastest time scale on the grid:
 the step is stable for any mu, but a nonlinear problem only shows its full order once mu is small enough.
+
+The six analytical benchmarks we settled on, and what there is to test against them now:
+  1. isotropic diffusion, a Gaussian           case "gaussian" (and "heat", which also tests the no-flux edges)
+  2. anisotropic diffusion, a slanted Gaussian NOT YET: the solver's diffusivity is one number per point, not a tensor
+  3. water into dry paper, Barenblatt          cases "dome" (D ~ w) and "steep dome" (D ~ w^2)
+  4. Barenblatt water with proportional dyes   case "dome dyes" ("dome dye" has an uneven dye that does not diffuse)
+  5. dyes in evenly wet paper, Gaussians       case "still dyes"
+  6. manufactured solutions                    NOT YET: the solver has no forcing term
+The formulas of 1 to 5 are for a sheet without edges: these cases stop before anything noticeable reaches one.
+The jump network (jump/) is NOT YET tested on any of them: it was trained with the LETd D(w) only, for which none
+of these are solutions.  It needs training on a constant D (1) or D0 w^p (3), or a forcing term (6), first.
 """
 import inspect, os, sys, warnings
 from dataclasses import dataclass, field
@@ -374,8 +385,61 @@ coupled_drops = Case(
     expect={"time": {"w": 0.8, "cyan": 0.8}, "space": {"w": 1.0, "cyan": 0.7}, "tol": {"w": 1.5, "cyan": 1.5}})
 
 
+# The analytical benchmarks 1, 3, 4 and 5 (see the top of this file), where the cases above do not have them already.
+def _gaussian(N, t, D, at=(0.5, 0.5), width=0.05):      # a point source's Gaussian, of peak 1 and this width at t = 0
+    x, h, X, Y = make_grid(N)
+    t0 = width**2 / (2 * D)                             # its age at t = 0
+    return t0 / (t0 + t) * np.exp(-((X - at[0])**2 + (Y - at[1])**2) / (4 * D * (t0 + t)))
+
+gaussian = Case(
+    name="gaussian", about="constant D, a point source's Gaussian: exact in time, second order in space",
+    start=lambda N: {"w": _gaussian(N, 0.0, 0.01)}, D_w=lambda w: 0.01 + 0 * w, T=0.2,
+    exact=lambda N: {"w": _gaussian(N, 0.2, 0.01)},
+    N_time=33, dts=(0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.1,
+    expect={"time": "exact", "space": {"w": 1.9}})
+
+
+def _barenblatt(N, t, p):                               # w_t = div(D0 w^p grad w), with the dome's D0, height and radius at t = 0
+    x, h, X, Y = make_grid(N)
+    D0, A0, R0 = DOME["D0"], DOME["A0"], DOME["R0"]
+    t0 = p * R0**2 / (4 * D0 * (p + 1) * A0**p)         # its age at t = 0
+    s = (t0 + t)**(-1 / (p + 1))
+    C = (A0 * t0**(1 / (p + 1)))**p
+    return s * np.maximum(0.0, C - p * ((X - .5)**2 + (Y - .5)**2) / (4 * D0 * (p + 1)) * s)**(1 / p)
+
+steep_dome = Case(
+    name="steep dome", about="D = 0.01 w^2, spreading into dry paper: exact (Barenblatt); the front is vertical, which limits the order",
+    start=lambda N: {"w": _barenblatt(N, 0.0, 2)}, D_w=lambda w: 0.01 * w.clamp(min=0)**2, T=DOME["T"],
+    exact=lambda N: {"w": _barenblatt(N, DOME["T"], 2)},
+    N_time=33, dts=(0.2, 0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.025,
+    expect={"time": {"w": 1.7}, "space": {"w": 1.3}, "tol": {"w": 1.5}})
+
+
+_SHARES = {"cyan": 0.2, "magenta": 0.5, "yellow": 0.9}  # of each dye, per unit of water: the same everywhere
+dome_dyes = Case(
+    name="dome dyes", about="the dome evenly dyed with three dyes that also diffuse: exact, every dye stays its share of the water",
+    start=lambda N: {"w": _dome(N, 0.0)["w"], **{dye: k * _dome(N, 0.0)["w"] for dye, k in _SHARES.items()}},
+    D_w=power, T=DOME["T"], dyes={"cyan": {}, "magenta": {"D_d": 1e-3}, "yellow": {"D_d": lambda w: 5e-3 * w}},
+    exact=lambda N: {dye: k * _dome(N, DOME["T"])["w"] for dye, k in _SHARES.items()},
+    N_time=33, dts=(0.2, 0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.00625,
+    expect={"time": {dye: 1.7 for dye in _SHARES}, "space": {dye: 1.7 for dye in _SHARES}, "tol": {dye: 1.6 for dye in _SHARES}})
+
+
+_SOAKED = 0.6                                           # the water, everywhere
+_BLOTS = {"cyan": (0.01, (0.5, 0.5)), "magenta": (0.005, (0.4, 0.6)), "yellow": (0.002, (0.6, 0.45))}   # its D in that water, its centre
+_blots = lambda N, t: {dye: 0.5 * _gaussian(N, t, D, at) for dye, (D, at) in _BLOTS.items()}
+still_dyes = Case(
+    name="still dyes", about="evenly wet paper, three dyes each with its own D: three Gaussians, exact in time, second order in space",
+    start=lambda N: {"w": np.full((N, N), _SOAKED), **_blots(N, 0.0)}, D_w=power, T=0.2,
+    dyes={"cyan": {"D_d": 0.01}, "magenta": {"D_d": 0.005}, "yellow": {"D_d": lambda w: 0.002 / _SOAKED * w}},
+    exact=lambda N: _blots(N, 0.2),
+    N_time=33, dts=(0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.1,
+    expect={"time": "exact", "space": {dye: 1.9 for dye in _BLOTS}})
+
+
 CASES = [heat, still_dye, smooth_water, smooth_dye, even_dye, dome, dome_dye, bumps, soaked_bumps, drops, soaked_drops,
-         shared_sites, dye_dome, thick_water, cross_dyes, coupled_drops]
+         shared_sites, dye_dome, thick_water, cross_dyes, coupled_drops,
+         gaussian, steep_dome, dome_dyes, still_dyes]
 
 
 if __name__ == "__main__":
