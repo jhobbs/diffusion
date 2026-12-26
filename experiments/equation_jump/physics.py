@@ -66,6 +66,11 @@ def _areas(N, dtype, device):
     return areas / areas.sum()
 
 
+def mean(v):
+    """The mean level of each field over the sheet, which on the unit square is its water: (B, 1, 1)."""
+    return (_areas(v.shape[-1], v.dtype, v.device) * v).sum(dim=(-2, -1), keepdim=True)
+
+
 def rms(v):
     """The root mean square of each field over the sheet (edge points count for the half cells they own): (B,)."""
     return torch.sqrt((_areas(v.shape[-1], v.dtype, v.device) * v**2).sum(dim=(-2, -1)))

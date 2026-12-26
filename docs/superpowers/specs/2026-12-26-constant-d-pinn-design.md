@@ -84,3 +84,17 @@ extension of `diffusion.exact` for sums of cosine patterns.
 - Residual training is known to be harder to optimise than fitting data. That is the question this step answers, on the case where
   the answer is cheapest to check.
 - The face-flux output is new here and untested. The fallback is the earlier form (the change itself, rescaled to keep the water).
+
+## Changed during the build (2026-12-26)
+
+Two things were changed after short trials, before the timed training began.
+
+- **What the network gives.** Not the water moved across each face, but a field that is blended with the start:
+  `w = (1 - g) w0 + g (field - its mean + the start's mean)`, `g = tau / (tau + h^2)`. The answer is still the start
+  exactly at `tau = 0`, and the sheet's water is still kept to rounding, so none crosses the walls. What is given up is
+  keeping water point by point. Reason: at long times the face amounts are large and depend on the whole sheet, and
+  they were learned far more slowly. In a trial of 100 seconds each on a 65 x 65 grid the validation residual was
+  1.07 for the face amounts, 0.43 for the fallback named above (the change, less its mean) and 0.07 for the blend.
+- **The rate of change in training.** A difference between two answers a small step in time apart (5e-4 of the log
+  scale of time) instead of automatic differentiation: 1.5 s per training step instead of 2.65 s, and the two residuals
+  differ by 1e-5 of their size. The validation number, the bound and the scores use the exact derivative.

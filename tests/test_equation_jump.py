@@ -84,6 +84,12 @@ def test_an_untrained_network_already_moves_water_and_keeps_all_of_it():
     assert (water(out) / water(FIELDS) - 1).abs().max() < 1e-12
 
 
+def test_an_untrained_network_already_levels_the_sheet_at_long_times():
+    out = fresh()(FIELDS, 0.05)
+    level = water(FIELDS)[:, None, None]                 # (the unit square: the water is the mean level)
+    assert (out - level).abs().max() < 0.5 * (FIELDS - level).abs().max()
+
+
 def test_one_field_or_many_and_one_time_or_one_each():
     op = fresh()
     many = op(FIELDS, 0.01)

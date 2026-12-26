@@ -1,13 +1,16 @@
-"""The equation jump's network: a U-Net that is told the time and gives the water moved between neighbouring points.
+"""The equation jump's network: a U-Net that is told the time and gives a field, which is blended with the start.
 
-FluxNet is the bare network; EquationJump is what one uses: jump(w0, tau) takes any field on its grid (array or tensor,
+FieldNet is the bare network; EquationJump is what one uses: jump(w0, tau) takes any field on its grid (array or tensor,
 one or a batch) and gives the field a time tau = D t / side^2 later, for any tau from 0 to 0.05, in one evaluation.
 
-Three things hold whatever the network has learned:
-  the start    the answer is w0 plus a change that is exactly zero at tau = 0;
-  the water    the network gives what moves across each face between two points, and what leaves one arrives at the
-               other, so the sheet's water is kept to rounding;
-  the walls    there are no faces beyond the sheet's edges, so nothing crosses them."""
+The answer is  (1 - g) w0 + g (the network's field, shifted to hold the start's water),  g = tau / (tau + h^2).
+So two things hold whatever the network has learned:
+  the start    g = 0 at tau = 0: the answer is w0 exactly, and close to it while tau is well below h^2;
+  the water    both parts of the blend hold the start's water, so the sheet's water is kept to rounding, and none
+               has crossed the walls.
+Soon after h^2 the network's field is the answer itself, which is smooth and of order 1 at every time: an easy thing
+to give.  (Giving the water moved across each face, as first designed, keeps water point by point, but at long times
+needs large amounts that depend on the whole sheet; in a short trial it learned far more slowly.)"""
 import math
 import os
 
@@ -68,9 +71,8 @@ class _Attention(nn.Module):
         return x + self.out(seen.transpose(-1, -2).reshape(B, C, H, W))
 
 
-class FluxNet(nn.Module):
-    """forward(w0 (B, N, N), s (B,)) -> (across (B, N - 1, N), up (B, N, N - 1)): the water to move from each point to
-    its neighbour in x and in y, before the time's gate.
+class FieldNet(nn.Module):
+    """forward(w0 (B, N, N), s (B,)) -> a field (B, N, N), for EquationJump.raw to blend with the start.
 
     The field is continued once beyond the walls by GHOSTS ghost points (its mirror image about the edge points: what a
     no-flux wall looks like from inside), the network works on that larger field, and the sheet is cut out at the end.
@@ -86,7 +88,7 @@ class FluxNet(nn.Module):
         self.look = _Attention(c[-1])
         self.grow = nn.ModuleList([_conv(b, a) for a, b in zip(c, c[1:])])
         self.up = nn.ModuleList([_Block(2 * a, a) for a in c[:-1]])
-        self.last = _conv(c[0], 2)
+        self.last = _conv(c[0], 1)
         nn.init.normal_(self.last.weight, std=0.01); nn.init.zeros_(self.last.bias)
 
     def forward(self, w0, s):
@@ -100,8 +102,7 @@ class FluxNet(nn.Module):
         for k in reversed(range(len(self.up))):
             x = self.grow[k](F.interpolate(x, size=kept[k].shape[-2:], mode="bilinear", align_corners=True))
             x = self.up[k](torch.cat([x, kept[k]], dim=1), t)
-        flux = self.last(x)[:, :, GHOSTS:-GHOSTS, GHOSTS:-GHOSTS]
-        return flux[:, 0, :-1, :], flux[:, 1, :, :-1]
+        return self.last(x)[:, 0, GHOSTS:-GHOSTS, GHOSTS:-GHOSTS]
 
 
 def tau_of(D, t, sheet=1.0):
@@ -122,7 +123,7 @@ class EquationJump:
             raise ValueError(f"the network halves its grid four times: N - 1 must be a multiple of 16 (17, 33, 65, 129, ...), not N = {N}")
         with torch.random.fork_rng(devices=[]):       # the caller's random numbers are left as they were
             torch.manual_seed(seed)
-            net = FluxNet(width)
+            net = FieldNet(width)
         return cls(net.eval(), N)
 
     @property
@@ -137,9 +138,9 @@ class EquationJump:
         """The answer for fields (B, N, N) and times (B,) that are already right: in the network's precision, on its
         device.  For training: nothing is checked, and gradients flow, through tau too."""
         n = w0.shape[-1]
-        across, up = self.net(w0, physics.place(tau, n))
+        field = self.net(w0, physics.place(tau, n))
         gate = (tau / (tau + physics.spacing2(n)))[:, None, None]      # 0 at tau = 0, and linear in tau below h^2
-        return w0 + physics.moved(gate * across, gate * up)
+        return w0 + gate * (field - physics.mean(field) + physics.mean(w0) - w0)
 
     def _checked(self, w0, tau):
         """(fields (B, N, N), times (B,), was it a single field), on the network's device and in its precision."""
