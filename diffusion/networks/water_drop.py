@@ -1,19 +1,21 @@
 """The trained water-drop PINN, for use: w(x, y, t) anywhere on the sheet at any time, with numpy and scipy alone.
 
-    from pinn.infer import WaterDropPINN
-    net = WaterDropPINN("pinn/water_drop_pinn.npz")
-    w = net.frame(128, 60.0)                 # the 128 x 128 grid of helpers.make_grid at t = 60 s
+    from diffusion.networks import WaterDropPINN
+    net = WaterDropPINN()
+    w = net.frame(128, 60.0)                 # the 128 x 128 grid of make_grid at t = 60 s
     W = net.frames(128, run_times)           # (len(times), 128, 128), like run.frames["w"]
     net(x, y, t)                             # any points (in units of the sheet) and times (s); arrays broadcast
 
 There is no time stepping: every time is as cheap as any other, and any grid can be asked for.
-The formulas are those of model.py (WaterPINN.forward); model.py's export writes the file.
+The formulas are those of experiments/pinn/model.py (WaterPINN.forward), whose export writes the weights.
 
 On a GPU or NPU, through OpenVINO (pip install openvino; no PyTorch needed):
 
     run = net.openvino("GPU", n_points)      # "CPU", "GPU" or "NPU"; compiled for exactly n_points points
     w = run(points)                          # points: (n_points, 3) float32 of x, y, t  ->  (n_points,)
 """
+import os
+
 import numpy as np
 from scipy.special import ndtr
 
@@ -28,8 +30,11 @@ def _tanh(f):
     f += 1
 
 
+WEIGHTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "water_drop.npz")
+
+
 class WaterDropPINN:
-    def __init__(self, path, dtype=np.float32):
+    def __init__(self, path=WEIGHTS, dtype=np.float32):
         f = np.load(path)
         self.drops, self.zooms, self.similar, self.spread = f["drops"], f["zooms"], f["similar"], float(f["spread"])
         self.reach0, self.reach_k, self.edge = float(f["reach0"]), float(f["reach_k"]), float(f["edge"])

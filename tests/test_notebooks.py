@@ -1,4 +1,4 @@
-"""The water notebooks run on the shared paper.py; 'three dyes' starts from three equal drops (domes, as in
+"""The water notebooks run on the shared solver of the diffusion package; 'three dyes' starts from three equal drops (domes, as in
 'water drop') at the corners of an equilateral triangle, 'mixed drop' from one drop of black ink, and 'paper strip'
 from a dried spot of that ink on a strip that stands in water.  The notebooks' setup cells are run here (not the run, GIF or plot cells).
 Run from anywhere: python tests/test_notebooks.py"""
@@ -6,8 +6,7 @@ import json, os, sys, numpy as np, matplotlib
 matplotlib.use("Agg")
 import warnings; warnings.filterwarnings("ignore", "FigureCanvasAgg is non-interactive")
 repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, repo)
-import paper
+import diffusion
 
 
 def load(notebook, **change):
@@ -18,7 +17,7 @@ def load(notebook, **change):
     ns, changed = {}, set()
     for c in nb["cells"]:
         s = "".join(c["source"])
-        if c["cell_type"] != "code" or "= simulate(" in s or "run.save_" in s or "run.plot(" in s or "run.at(" in s or s.startswith("compare("):
+        if c["cell_type"] != "code" or "= simulate(" in s or "movie(run" in s or s.startswith("frame(run") or "run.at(" in s or s.startswith("compare("):
             continue
         for name, value in change.items():
             s, n = re.subn(rf"^{name}\s*=[^=].*$", f"{name} = {value!r}", s, flags=re.M)
@@ -29,10 +28,10 @@ def load(notebook, **change):
 
 
 def check_uses_the_shared_solver(ns):
-    assert ns["make_stepper"] is paper.make_stepper
-    assert isinstance(ns["D_w"], paper.Diffusivity)
+    assert ns["make_stepper"] is diffusion.make_stepper
+    assert isinstance(ns["D_w"], diffusion.Diffusivity)
     for name in ("assemble", "cell_areas", "total_water"):           # no private copies left in the notebook
-        assert name not in ns or ns[name] is getattr(paper, name), name
+        assert name not in ns or ns[name] is getattr(diffusion, name), name
 
 
 def test_water_drop_uses_the_shared_solver():
@@ -71,7 +70,7 @@ def test_three_dyes_starts_with_three_equal_domes_on_an_equilateral_triangle():
     for b in B:
         assert np.min(np.linalg.norm(found - b, axis=1)) <= h        # ... one at each corner
     R = ns["radius"]
-    water, expected = paper.total_water(w0), 3 * ns["peak"] * np.pi * R**2 / 2
+    water, expected = diffusion.total_water(w0), 3 * ns["peak"] * np.pi * R**2 / 2
     print(f"    total water {water:.6g}, three domes {expected:.6g}")
     assert abs(water / expected - 1) < 2e-3                           # three whole domes, apart and none cut off
     for b in B:                                                       # the same dome as in water drop: dry from R on
@@ -108,20 +107,20 @@ def test_three_dyes_each_drop_carries_its_own_dye():
 
 def test_three_dyes_fields_fit_the_stepper_and_the_picture():
     ns = load("three dyes.ipynb")
-    step = paper.make_stepper(ns["N"], ns["dt"], ns["D_w"], ns["sheet"], ns["dyes"], tol=ns["tol"])   # as the notebook runs it
+    step = diffusion.make_stepper(ns["N"], ns["dt"], ns["D_w"], ns["sheet"], ns["dyes"], tol=ns["tol"])   # as the notebook runs it
     out = step(ns["fields0"])
     assert set(out) == set(ns["fields0"])
     mix = ns["style"]["dyes"]["mix"]
     assert {f for parts in mix.values() for f in parts} == set(ns["fields0"]) - {"w"}   # the picture shows all the dye
 
 def test_mixed_drop_starts_with_one_evenly_mixed_dome_in_the_middle():
-    from helpers import make_grid
+    from diffusion import make_grid
     ns = load("mixed drop.ipynb")
     check_uses_the_shared_solver(ns)
     N, f = ns["N"], ns["fields0"]
     x, h, X, Y = make_grid(N)
     assert ns["drop"] == (0.5, 0.5)
-    assert np.array_equal(f["w"], paper.dome(X, Y, 0.5, 0.5, ns["radius"], ns["peak"]))
+    assert np.array_equal(f["w"], diffusion.dome(X, Y, 0.5, 0.5, ns["radius"], ns["peak"]))
     assert np.allclose(f["w"], f["w"][::-1, :]) and np.allclose(f["w"], f["w"].T)          # centred
     assert set(ns["mix"]) == set(ns["dyes"])
     for name, share in ns["mix"].items():                         # the same concentration in all of the drop's water
@@ -129,7 +128,7 @@ def test_mixed_drop_starts_with_one_evenly_mixed_dome_in_the_middle():
 
 
 def test_mixed_drop_is_drawn_black_in_the_middle_and_white_where_there_is_no_ink():
-    from helpers import Panels
+    from diffusion import Panels
     ns = load("mixed drop.ipynb", N=32)
     f, look = ns["fields0"], ns["style"]["dyes"]
     assert {field for parts in look["mix"].values() for field in parts} == set(f) - {"w"}     # the picture shows all the dye
@@ -143,20 +142,20 @@ def test_mixed_drop_is_drawn_black_in_the_middle_and_white_where_there_is_no_ink
 
 def test_mixed_drop_separates_the_dyes_in_the_order_of_their_binding():
     # on a small grid: the weaker a dye binds, the further out it gets, and everything is conserved
-    from helpers import simulate
+    from diffusion import simulate
     ns = load("mixed drop.ipynb", N=48, T=120.0)
     N, f0, dyes = ns["N"], ns["fields0"], ns["dyes"]
-    step = paper.make_stepper(N, ns["dt"], paper.thickened(ns["D_w"], ns["thicken"]), ns["sheet"], dyes, tol=ns["tol"], sites=ns["sites"])
+    step = diffusion.make_stepper(N, ns["dt"], diffusion.thickened(ns["D_w"], ns["thicken"]), ns["sheet"], dyes, tol=ns["tol"], sites=ns["sites"])
     f = simulate(f0, step, ns["dt"], ns["T"]).final
     for name in dyes:
         total = f[name] + f[name + " bound"]
-        assert abs(paper.total_water(total) / paper.total_water(f0[name]) - 1) < 1e-12 and min(f[name].min(), f[name + " bound"].min()) >= -1e-15
-    assert abs(paper.total_water(f["w"]) / paper.total_water(f0["w"]) - 1) < 1e-12
+        assert abs(diffusion.total_water(total) / diffusion.total_water(f0[name]) - 1) < 1e-12 and min(f[name].min(), f[name + " bound"].min()) >= -1e-15
+    assert abs(diffusion.total_water(f["w"]) / diffusion.total_water(f0["w"]) - 1) < 1e-12
     if ns["sites"] is not None:
         assert sum(f[name + " bound"] for name in dyes).max() <= ns["sites"] * (1 + 1e-12)
-    x, h, X, Y = __import__("helpers").make_grid(N)
+    x, h, X, Y = diffusion.make_grid(N)
     r2 = (X - 0.5)**2 + (Y - 0.5)**2
-    spread = {name: np.sum(paper.cell_areas(N).numpy() * (f[name] + f[name + " bound"]) * r2) / paper.total_water(f[name] + f[name + " bound"]) for name in dyes}
+    spread = {name: np.sum(diffusion.cell_areas(N).numpy() * (f[name] + f[name + " bound"]) * r2) / diffusion.total_water(f[name] + f[name + " bound"]) for name in dyes}
     K = {name: p["k_a"] / p["k_r"] for name, p in dyes.items()}
     by_binding = sorted(dyes, key=lambda name: K[name])           # weakest binder first
     print("    mean square distance from the centre: " + ", ".join(f"{name} (K = {K[name]:g}) {spread[name]:.4f}" for name in by_binding))
@@ -166,19 +165,19 @@ def test_mixed_drop_separates_the_dyes_in_the_order_of_their_binding():
 def test_dye_effects_runs_every_mechanism_and_each_one_changes_the_picture():
     # the notebook's cases, on a small grid for a short time: each must run on the shared solver, keep the water and
     # the dyes conserved and >= 0, and (apart from the first of its section) differ from the first of its section
-    from helpers import simulate
+    from diffusion import simulate
     ns = load("dye effects.ipynb", N=24, T=45.0)
-    assert ns["make_stepper"] is paper.make_stepper
+    assert ns["make_stepper"] is diffusion.make_stepper
     assert [key.split()[0] for key in ns["effects"]] == ["1", "3", "4", "5", "6", "7", "8", "9"]     # 2 is on in all of them
     names, fields0 = ns["names"], ns["fields0"]
-    amount = lambda f, n: paper.total_water(f[n]) + paper.total_water(f[n + " bound"])
+    amount = lambda f, n: diffusion.total_water(f[n]) + diffusion.total_water(f[n + " bound"])
     for key, cases in ns["effects"].items():
         first = None
         for label, options in cases.items():
-            step = paper.make_stepper(ns["N"], ns["dt"], options.get("D_w", ns["D_w"]), ns["sheet"], options.get("dyes", ns["plain"]),
+            step = diffusion.make_stepper(ns["N"], ns["dt"], options.get("D_w", ns["D_w"]), ns["sheet"], options.get("dyes", ns["plain"]),
                                       tol=ns["tol"], sites=options.get("sites"), cross=options.get("cross"))
             f = simulate(fields0, step, ns["dt"], ns["T"]).final
-            assert abs(paper.total_water(f["w"]) / paper.total_water(fields0["w"]) - 1) < 1e-12, label
+            assert abs(diffusion.total_water(f["w"]) / diffusion.total_water(fields0["w"]) - 1) < 1e-12, label
             assert f["w"].min() >= 0 and f["w"].max() <= 1 + ns["tol"], label
             for n in names:
                 assert abs(amount(f, n) / amount(fields0, n) - 1) < 1e-12 and min(f[n].min(), f[n + " bound"].min()) >= -1e-15, (label, n)
@@ -213,7 +212,7 @@ def test_paper_strip_starts_dry_above_the_water_with_a_dried_spot_on_the_pencil_
 
 
 def test_paper_strip_is_drawn_white_with_a_black_spot_and_the_two_lines():
-    from helpers import Panels
+    from diffusion import Panels
     import matplotlib.pyplot as plt
     ns = load("paper strip.ipynb", spacing=0.001)
     f, look = ns["fields0"], ns["style"]["dyes"]
@@ -232,10 +231,10 @@ def test_paper_strip_is_drawn_white_with_a_black_spot_and_the_two_lines():
 
 def test_paper_strip_is_taken_out_before_the_water_reaches_the_top_with_the_dyes_drawn_apart_in_order():
     # a short, narrow strip on a coarse grid: 1 cm x 5 cm, a point every mm
-    from helpers import simulate
+    from diffusion import simulate
     ns = load("paper strip.ipynb", strip=(0.01, 0.05), spacing=0.001)
     N, f0, dyes, strip, line, Y = ns["N"], ns["fields0"], ns["dyes"], ns["strip"], ns["line"], ns["Y"]
-    step = paper.make_stepper(N, ns["dt"], paper.thickened(ns["D_w"], ns["thicken"]), strip, dyes, tol=ns["tol"], sites=ns["sites"], held=ns["in_water"])
+    step = diffusion.make_stepper(N, ns["dt"], diffusion.thickened(ns["D_w"], ns["thicken"]), strip, dyes, tol=ns["tol"], sites=ns["sites"], held=ns["in_water"])
     run = simulate(f0, step, ns["dt"], ns["T"], stop=ns["taken_out"])
     f, t_end = run.final, run.times[-1]
     edge = ns["water_edge"](f)
@@ -244,11 +243,11 @@ def test_paper_strip_is_taken_out_before_the_water_reaches_the_top_with_the_dyes
     assert all(ns["water_edge"]({"w": frame}) < strip[1] - ns["leave"] for frame in run.frames["w"][:-1])    # and not a step too late
     assert all(np.array_equal(frame[ns["in_water"]], f0["w"][ns["in_water"]]) for frame in run.frames["w"])   # the paper in the water stays full
     assert np.abs(f["w"] - f["w"][:1]).max() == 0                             # the water is the same all the way across
-    area, y = paper.cell_areas(N).numpy(), Y[0]
+    area, y = diffusion.cell_areas(N).numpy(), Y[0]
     middle = {}
     for name in dyes:
         amount = f[name] + f[name + " bound"]
-        assert abs(paper.total_water(amount) / paper.total_water(f0[name + " bound"]) - 1) < 1e-12 and min(f[name].min(), f[name + " bound"].min()) >= 0
+        assert abs(diffusion.total_water(amount) / diffusion.total_water(f0[name + " bound"]) - 1) < 1e-12 and min(f[name].min(), f[name + " bound"].min()) >= 0
         below = np.cumsum((area * amount).sum(axis=0))
         middle[name] = float(np.interp(0.5 * below[-1], below, y))            # the height with half of the dye below it
     share = {name: p["k_r"] / (p["k_a"] + p["k_r"]) for name, p in dyes.items()}

@@ -3,11 +3,11 @@ with a nonlinear variable, which is the usual finite form of a Koopman operator,
 
     z(t + 6 s) = K z(t)   for the coordinates z of a field,   so   z(t + dt) = K^(dt / 6 s) z(t) = V L^(dt / 6 s) V^-1 z(t).
 
-z is the field's POD coefficients (jump/pod.py).  Extended DMD adds those of the Kirchhoff variable
+z is the field's POD coefficients (experiments/jump/pod.py).  Extended DMD adds those of the Kirchhoff variable
 Phi(w) = integral of D from 0 to w: the equation is w_t = laplacian of Phi(w), so with Phi among the coordinates
 the first instant, at least, is linear.
 
-    .venv/bin/python jump/dmd.py         fits all of them, saves them in jump/fitted/, prints their errors on val"""
+    .venv/bin/python experiments/jump/dmd.py         fits all of them, saves them in experiments/jump/fitted/, prints their errors on val"""
 import functools
 import os
 import sys
@@ -134,9 +134,9 @@ class LinearMap:
 
 if __name__ == "__main__":
     train, val = data.load("train")[0], data.load("val")[0]
-    basis = PODBasis.load("jump/fitted/pod_w.pt")
+    basis = PODBasis.load("experiments/jump/fitted/pod_w.pt")
     lift = PODBasis.fit(train, transform=kirchhoff)
-    lift.save("jump/fitted/pod_kirchhoff.pt")
+    lift.save("experiments/jump/fitted/pod_kirchhoff.pt")
     print("bases ready", flush=True)
     r_max = 1024
     z = coordinates(train, basis, r_max, lift)        # once, for every fit: the first r of a basis are the basis of r
@@ -145,7 +145,7 @@ if __name__ == "__main__":
     print(f"{'median largest error on val at':44s}" + "".join(f"{m * common.DT:8g} s" for m in common.EVAL_STEPS))
 
     def report(fitted, file):
-        fitted.save(os.path.join("jump/fitted", file))
+        fitted.save(os.path.join("experiments/jump/fitted", file))
         print(metrics.line(fitted.name, metrics.medians(fitted, val)), flush=True)
 
     for r in (64, 256, 1024):

@@ -47,7 +47,7 @@ Derivatives are carried forward through everything as a Jet: the value and its x
 import math
 import torch
 
-D_MAX, L_LET, E_LET, T_LET = 4.660e-4, 0.004569, 12930.0, 1.505     # LETd (paper.Diffusivity), D in m^2/s
+D_MAX, L_LET, E_LET, T_LET = 4.660e-4, 0.004569, 12930.0, 1.505     # LETd (diffusion.Diffusivity), D in m^2/s
 W_DRY = 1e-4                                                       # below this the paper's w^L is levelled off (see letd)
 ZOOMS = (1.0, 6.25)                                                # fixed zoom levels a, in rho^2
 SIMILAR = (0.3, 1.0, 3.0, 10.0, 30.0)                              # zoom levels that widen with time: a = m * lam(t)

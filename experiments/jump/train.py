@@ -1,8 +1,8 @@
 """Train the jump network on the solver's runs.
 
-    .venv/bin/python jump/train.py NAME [--hours 6] [--steps n] [--width 32] [--init weights.pt] ...
+    .venv/bin/python experiments/jump/train.py NAME [--hours 6] [--steps n] [--width 32] [--init weights.pt] ...
 
-writes jump/runs/NAME/log.txt, best.pt (lowest validation number so far) and last.pt.  The validation number is the
+writes experiments/jump/runs/NAME/log.txt, best.pt (lowest validation number so far) and last.pt.  The validation number is the
 mean over the six scored jumps of the median largest error on the val runs from t = 0."""
 import argparse
 import copy
@@ -78,8 +78,8 @@ def _step_loss(op, w0, w1, m, semigroup, residual):
     return loss
 
 
-def train(name, hours=6.0, steps=None, width=32, batch=32, lr=3e-4, device="xpu", data_dir="jump/data",
-          out_dir="jump/runs", init=None, semigroup=0.0, residual=0.0, seed=0):
+def train(name, hours=6.0, steps=None, width=32, batch=32, lr=3e-4, device="xpu", data_dir="experiments/jump/data",
+          out_dir="experiments/jump/runs", init=None, semigroup=0.0, residual=0.0, seed=0):
     """Train for `hours` or `steps`, whichever ends first.  Returns first_loss and last_loss (over ten steps each),
     best_val and the path of the best weights."""
     torch.manual_seed(seed)

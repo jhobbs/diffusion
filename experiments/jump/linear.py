@@ -6,7 +6,7 @@ is one matrix product per direction away,
 Paper's diffusivity is far from constant, so the D that does least harm is fitted to the training runs: one for
 everything, or one that depends on the jump and on how wet the wettest point is.
 
-    .venv/bin/python jump/linear.py      fits both, saves them in jump/fitted/ and prints their errors on val"""
+    .venv/bin/python experiments/jump/linear.py      fits both, saves them in experiments/jump/fitted/ and prints their errors on val"""
 import math
 import os
 import sys
@@ -118,6 +118,6 @@ if __name__ == "__main__":
     train, val = data.load("train")[0], data.load("val")[0]
     for table, file in ((False, "linear_one.pt"), (True, "linear_table.pt")):
         jump = LinearJump().fit(train, table=table)
-        jump.save(os.path.join("jump/fitted", file))
+        jump.save(os.path.join("experiments/jump/fitted", file))
         print(f"{jump.name}: D = {jump.D:.3g} m^2/s" if not table else f"{jump.name}: log10 D =\n{jump.table}")
         print(metrics.line(jump.name, metrics.medians(jump, val)), flush=True)

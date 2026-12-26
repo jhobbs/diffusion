@@ -7,3 +7,5 @@ __pycache__/
 *.mkv
 *_T*.png
 dye_effects_*.png
+*.egg-info/
+build/

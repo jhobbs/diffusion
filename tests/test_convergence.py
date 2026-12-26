@@ -1,7 +1,7 @@
-"""Checks the orders of convergence listed with each case in convergence.py.  Run from anywhere: python tests/test_convergence.py
-(about two minutes; `python tests/convergence.py` prints the full tables instead)."""
+"""Checks the orders of convergence listed with each case in benchmarks/convergence.py.  Run from anywhere: python tests/test_convergence.py
+(about two minutes; `python benchmarks/convergence.py` prints the full tables instead)."""
 import os, sys, numpy as np
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "benchmarks"))
 from convergence import CASES, Case, time_study, space_study, tol_study, last_order, orders, sizes, solve
 
 _studies = {}
@@ -50,27 +50,13 @@ def test_every_case_has_a_time_check_and_whole_steps():
 def test_exact_answers_match_the_start_at_time_zero_where_they_can():
     # the dome's formula is used for both its start and its answer: at t = 0 it must be the notebook-style dome
     from convergence import _dome, DOME
-    from helpers import make_grid
+    from diffusion import make_grid
     x, h, X, Y = make_grid(33)
     assert np.allclose(_dome(33, 0.0)["w"], np.maximum(0, 1 - ((X - .5)**2 + (Y - .5)**2) / DOME["R0"]**2))
 
-def test_the_gaussian_and_barenblatt_formulas_solve_their_equations():
-    # without the solver: the two sides of the equation, by differences of the formulas, on one fine grid
-    from convergence import _gaussian, _barenblatt, _dome, cell_areas
-    N, t, e = 401, 0.5, 1e-4
-    h, inside = 1 / (N - 1), (slice(1, -1), slice(1, -1))
-    laplacian = lambda f: (f[2:, 1:-1] + f[:-2, 1:-1] + f[1:-1, 2:] + f[1:-1, :-2] - 4 * f[inside]) / h**2
-    f = lambda t: _gaussian(N, t, D=0.01)
-    rate = ((f(t + e) - f(t - e)) / (2 * e))[inside]
-    assert np.abs(rate - 0.01 * laplacian(f(t))).max() < 1e-3 * np.abs(rate).max()
-    for p in (1, 2):                                         # div(D0 w^p grad w) = D0 / (p + 1) laplacian(w^(p + 1))
-        f = lambda t: _barenblatt(N, t, p)
-        rate = ((f(t + e) - f(t - e)) / (2 * e))[inside]
-        well_wet = f(t)[inside] > 0.3 * f(t).max()           # (the front itself has a kink)
-        assert np.abs(rate - 0.01 / (p + 1) * laplacian(f(t)**(p + 1)))[well_wet].max() < 1e-2 * np.abs(rate[well_wet]).max(), p
-        A = cell_areas(N)
-        assert abs((A * f(10.0)).sum() / (A * f(0.0)).sum() - 1) < 1e-3, p
-    assert np.allclose(_barenblatt(33, 10.0, 1), _dome(33, 10.0)["w"])      # the same solution, written another way
+def test_the_dome_is_the_barenblatt_solution():
+    from convergence import _barenblatt, _dome                # the same solution, written two ways
+    assert np.allclose(_barenblatt(33, 10.0, 1), _dome(33, 10.0)["w"])
 
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]

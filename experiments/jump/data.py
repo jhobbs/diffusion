@@ -1,8 +1,8 @@
-"""Starting fields and the solver's runs from them: what every method in jump/ is fitted to and scored on.
+"""Starting fields and the solver's runs from them: what every method in experiments/jump/ is fitted to and scored on.
 
-    .venv/bin/python jump/data.py SPLIT [--count n] [--workers 6]        SPLIT: train, val, test or ood
+    .venv/bin/python experiments/jump/data.py SPLIT [--count n] [--workers 6]        SPLIT: train, val, test or ood
 
-writes jump/data/SPLIT.npy, (runs, 101, N, N) in float32, and SPLIT.json, which says what each run started from.
+writes experiments/jump/data/SPLIT.npy, (runs, 101, N, N) in float32, and SPLIT.json, which says what each run started from.
 Run i of a split starts from the field of seed FIRST_SEED[split] + i, so any run can be made again."""
 import argparse
 import json
@@ -15,9 +15,8 @@ import numpy as np
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from helpers import make_grid
+from diffusion import dome, make_grid, make_stepper
 from jump import common
-from paper import dome, make_stepper
 
 SIZES = {"train": 1600, "val": 100, "test": 200, "ood": 40}
 FIRST_SEED = {"train": 1000, "val": 200000, "test": 300000, "ood": 400000}
@@ -160,7 +159,7 @@ def _write(job):
     return i
 
 
-def build(split, count=None, out_dir="jump/data", workers=6):
+def build(split, count=None, out_dir="experiments/jump/data", workers=6):
     """Make (or finish making) the runs of a split.  Runs that are already in the file are left alone."""
     count = SIZES[split] if count is None else count
     os.makedirs(out_dir, exist_ok=True)
@@ -190,7 +189,7 @@ def build(split, count=None, out_dir="jump/data", workers=6):
             follow(pool.imap_unordered(_write, jobs))
 
 
-def load(split, out_dir="jump/data"):
+def load(split, out_dir="experiments/jump/data"):
     """(the runs of a split, (runs, 101, N, N), read from the file as they are used; what each started from)."""
     with open(os.path.join(out_dir, f"{split}.json")) as f:
         meta = json.load(f)

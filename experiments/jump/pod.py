@@ -2,7 +2,7 @@
 without subtracting a mean), and how well they can hold a field at all.  No method that answers with a combination
 of r patterns can be closer, in the mean square over the sheet, than the projection of the true answer on them.
 
-    .venv/bin/python jump/pod.py         fits the basis on train, saves jump/fitted/pod_w.pt, prints the bound on val"""
+    .venv/bin/python experiments/jump/pod.py         fits the basis on train, saves experiments/jump/fitted/pod_w.pt, prints the bound on val"""
 import os
 import sys
 import numpy as np
@@ -105,7 +105,7 @@ class PODGalerkin:
 
 if __name__ == "__main__":
     basis = PODBasis.fit(data.load("train")[0])
-    basis.save("jump/fitted/pod_w.pt")
+    basis.save("experiments/jump/fitted/pod_w.pt")
     print("singular values, relative to the first:", {k: f"{float(basis.values[k - 1] / basis.values[0]):.2e}" for k in (1, 16, 64, 256, 1024)})
     val = data.load("val")[0]
     print(f"{'median largest error on val at':44s}" + "".join(f"{m * common.DT:8g} s" for m in (0,) + common.EVAL_STEPS))

@@ -2,7 +2,7 @@
 import os, sys, numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from screen import Picture, colour_errors, boundary_shift, edge_shift, compare, TARGETS
-from helpers import make_grid, Run
+from diffusion import make_grid, Run
 
 def two_dyes(N, x0):                                   # two dyes meeting at x = x0, on water that is a disc
     x, h, X, Y = make_grid(N)

@@ -1,6 +1,6 @@
 """Train the water-drop PINN (model.py) on the equation alone, by least squares (Levenberg-Marquardt).
 
-    python pinn/train_lm.py NAME [--width 40] [--depth 3] [--points 8192] [--march 0.05] [--polish 200] ...
+    python experiments/pinn/train_lm.py NAME [--width 40] [--depth 3] [--points 8192] [--march 0.05] [--polish 200] ...
 
 Every iteration draws fresh points, takes the equation's residual r at each and its derivatives J in every
 parameter, and solves (J^T J / n + lam diag(J^T J / n)) step = -J^T r / n; the step is kept if the residuals really shrink, and
@@ -17,8 +17,8 @@ polished, with more points, half of them after 1 s, some of them near the sheet'
 reaching a little past the final time (the fit is worst at the end of its range, so the end is moved beyond what
 will be used).
 
-The reference solutions in pinn/ref are only read to print how far off the network is; they never enter the fit.
-Writes pinn/runs/NAME/{log.txt, model.pt}.
+The reference solutions in experiments/pinn/ref are only read to print how far off the network is; they never enter the fit.
+Writes experiments/pinn/runs/NAME/{log.txt, model.pt}.
 """
 import argparse, glob, json, math, os, sys, time
 import numpy as np
@@ -97,7 +97,7 @@ def water_rows(model, points, M0, weight, grad=True):
 
 
 class Reference:
-    """The finest reference run in pinn/ref, for printing errors only."""
+    """The finest reference run in experiments/pinn/ref, for printing errors only."""
 
     def __init__(self):
         files = sorted(glob.glob(os.path.join(HERE, "ref", "ref_N*.npz")), key=lambda f: int(np.load(f)["N"]))

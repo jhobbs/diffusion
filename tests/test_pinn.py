@@ -1,17 +1,13 @@
-"""The trained water-drop PINN (pinn/infer.py with pinn/water_drop_pinn.npz): what holds by construction (the start,
+"""The trained water-drop PINN (diffusion.networks.WaterDropPINN): what holds by construction (the start,
 no flux through the edges), what the training had to achieve (the water is kept, w stays in range) and that it is
 the solver's answer: it stays within the 128 grid's own error of the solver, and while the solver's error is the
 larger of the two (up to about two minutes) the solver gets closer to it as its grid is refined.
 Run from anywhere: python tests/test_pinn.py"""
 import os, sys, warnings, numpy as np
-repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, repo)
-from helpers import make_grid
-from paper import Diffusivity, make_stepper, dome
-from pinn.infer import WaterDropPINN
+from diffusion import Diffusivity, dome, make_grid, make_stepper
+from diffusion.networks import WaterDropPINN
 
-WEIGHTS = os.path.join(repo, "pinn", "water_drop_pinn.npz")
-net = WaterDropPINN(WEIGHTS, dtype=np.float64)
+net = WaterDropPINN(dtype=np.float64)
 DROP, SHEET, T = (0.5, 0.5, 0.1), 0.05, 600.0
 TIMES = (6.0, 60.0, 300.0, 600.0)
 
@@ -74,7 +70,7 @@ def test_agrees_with_the_solver_which_closes_in_on_it_as_its_grid_is_refined():
 
 
 def test_single_precision_and_any_points():
-    fast = WaterDropPINN(WEIGHTS)                               # float32, the default
+    fast = WaterDropPINN()                               # float32, the default
     x, h, X, Y = make_grid(64)
     for t in (0.5, 60.0):
         assert np.abs(fast.frame(64, t) - net.frame(64, t)).max() < 5e-6

@@ -1,146 +1,22 @@
-"""Water soaking into paper: the diffusivity models and the solver shared by the water notebooks.
+"""The solver: water soaking into paper, and the dyes it carries.
 
     w_t = div( D_w(w) grad w )   on a sheet (a square, or any rectangle), no-flux edges,   w in [0, 1] (0 dry, 1 saturated)
 
-The method and the models are described in 'water drop.ipynb'.  Grids come from helpers.make_grid and runs
-from helpers.simulate; this module supplies the step function, the diffusivity and the run summary.
-
-Dyes ride on the water (make_stepper's dyes), diffuse in it and bind to the fibres, and the species can be coupled:
-bound dyes can compete for a limited number of sites, diffusivities (the water's too) can depend on the dyes, and
-one species can be pushed along by another's gradient (cross-diffusion).  'dye effects.ipynb' shows each of these.
-
-The sheet can be any rectangle (make_stepper's N and sheet as pairs), and the water can be held as it is at some
-points (held): a strip standing in water, which 'paper strip.ipynb' runs.
+The method is described in 'water drop.ipynb'.  Dyes ride on the water (make_stepper's dyes), diffuse in it and bind to
+the fibres, and the species can be coupled: bound dyes can compete for a limited number of sites, diffusivities (the
+water's too) can depend on the dyes, and one species can be pushed along by another's gradient (cross-diffusion).
+'dye effects.ipynb' shows each of these.  The water can be held as it is at some points (held): a strip standing in
+water, which 'paper strip.ipynb' runs.
 
 Everything here is PyTorch: the fields are tensors, on the processor or on a GPU (make_stepper's device), and so
-is what a diffusivity function is given.  Arrays for the pictures are made from them in helpers.py (simulate).
-"""
+is what a diffusivity function is given."""
 import functools
 import inspect
 import math
+
 import torch
 
-
-class Diffusivity:
-    """D_w(w) in m^2/s for paper at effective saturation w.  Call it like a function: D_w(w), with w a tensor (or a
-    number); it gives a tensor, on the same device.
-
-    model "LETd":  Gerlero et al. (2022), fitted to Whatman No. 1 filter paper:
-                   D_max w^L / (w^L + E (1 - w)^T),  D_max = 4.660e-4 m^2/s, L = 0.004569, E = 12930, T = 1.505
-    model "power": D0 w^m  (D0 in m^2/s; m = 0 is ordinary diffusion)
-    """
-    MODELS = ("LETd", "power")
-
-    def __init__(self, model="LETd", D0=2.5e-5, m=1):
-        if model not in self.MODELS:                   # a typo must not silently pick a model
-            raise ValueError(f'diffusivity must be "LETd" or "power", not {model!r}')
-        self.model, self.D0, self.m = model, D0, m
-
-    def __call__(self, w):
-        if not torch.is_tensor(w):                     # a number
-            w = torch.as_tensor(w, dtype=torch.float64)
-        w = w.clamp(0.0, 1.0)                          # a rounding error outside [0, 1] must not give NaN
-        if self.model == "LETd":
-            D_max, L, E, T_LET = 4.660e-4, 0.004569, 12930, 1.505     # T_LET is LETd's "T", not a final time
-            return D_max * w**L / (w**L + E * (1 - w)**T_LET)
-        return self.D0 * w**self.m
-
-    @property
-    def label(self):
-        """For printing: which model, with units."""
-        return "LETd (Whatman No. 1)" if self.model == "LETd" else f"D_w = {self.D0:g} w^{self.m:g} m²/s"
-
-    @property
-    def tag(self):
-        """For file names."""
-        return "LETd" if self.model == "LETd" else f"power_D0{self.D0:g}_m{self.m:g}"
-
-    def __repr__(self):
-        return f"Diffusivity({self.model!r})" if self.model == "LETd" else f"Diffusivity('power', D0={self.D0:g}, m={self.m:g})"
-
-
-def dome(X, Y, x0, y0, radius, peak=1.0):
-    """A drop on the grid X, Y: w = peak at (x0, y0), falling as 1 - r^2 / radius^2 to exactly 0 (dry paper) from
-    the radius outwards.  X, Y are tensors, or the arrays of helpers.make_grid: the drop is of the same kind."""
-    return peak * (1 - ((X - x0)**2 + (Y - y0)**2) / radius**2).clip(min=0)
-
-
-def _viscosity(c, thicken):
-    """An ink's viscosity relative to water's: 1 + thicken * (the dyes' concentrations added up)."""
-    return 1 + thicken * sum(c.values())
-
-
-def pore_diffusivity(D_open, porosity, thicken=0.0):
-    """A dye's diffusivity D_d(w, c) in the water in paper's pores, from its diffusivity D_open in open water:
-    D_open porosity^(1/3) w^(7/3)  (the Millington-Quirk tortuosity: the fuller the pores, the straighter the way),
-    divided by the ink's viscosity 1 + thicken * (sum of the dyes' concentrations)  (Stokes-Einstein)."""
-    def D_d(w, c):
-        D = D_open * porosity**(1 / 3) * w**(7 / 3)
-        return D / _viscosity(c, thicken) if thicken else D
-    return D_d
-
-
-class thickened:
-    """The water's diffusivity D_w(w, c) when its dyes make it more viscous: D_w(w) / (1 + thicken * (sum of the
-    dyes' concentrations)), since capillary flow goes as 1 / viscosity.  D_w is the paper's diffusivity for clean water."""
-
-    def __init__(self, D_w, thicken):
-        self.D_w, self.thicken = D_w, thicken
-
-    def __call__(self, w, c):
-        return self.D_w(w) / _viscosity(c, self.thicken) if self.thicken else self.D_w(w)
-
-    @property
-    def label(self):
-        return f"{getattr(self.D_w, 'label', 'D_w')}, ink thickening {self.thicken:g}"
-
-    @property
-    def tag(self):
-        return f"{getattr(self.D_w, 'tag', 'custom')}_thick{self.thicken:g}"
-
-
-def _shape(N):
-    """The grid's shape (points along x, points along y) from N: one number for a square grid, or the two."""
-    try:
-        Nx, Ny = N
-    except TypeError:
-        Nx = Ny = N
-    if int(Nx) != Nx or int(Ny) != Ny or Nx < 2 or Ny < 2:
-        raise ValueError(f"N must be a whole number of grid points, 2 or more, or a pair of them, not {N!r}")
-    return int(Nx), int(Ny)
-
-
-def _sides(sheet):
-    """The sheet's sides (along x, along y) from sheet: one length for a square, or the two."""
-    try:
-        a, b = sheet
-    except TypeError:
-        a = b = sheet
-    if not (a > 0 and b > 0):
-        raise ValueError(f"sheet must be a length above 0, or a pair of them, not {sheet!r}")
-    return float(a), float(b)
-
-
-def _edge_weights(n, dtype=torch.float64, device="cpu"):
-    """1 for each of n points along a side, 1/2 for the two at its ends (they own half a cell)."""
-    e = torch.ones(n, dtype=dtype, device=device)
-    e[0] = e[-1] = 0.5
-    return e
-
-
-def cell_areas(N):
-    """Area of paper each grid point owns, in units of the sheet's area: one cell inside, half of one on an edge,
-    a quarter at a corner.  N is the number of points per direction, or the pair (along x, along y) for a sheet
-    that is not square.  A tensor of that shape."""
-    Nx, Ny = _shape(N)
-    return torch.outer(_edge_weights(Nx), _edge_weights(Ny)) / ((Nx - 1) * (Ny - 1))
-
-
-def total_water(w):
-    """sum over the grid of (cell area) w, in units of the sheet's area: a number.  w is a field: a tensor, or a
-    kept frame of a run (an array)."""
-    w = torch.as_tensor(w).detach().to("cpu", torch.float64)
-    return float((cell_areas(tuple(w.shape)) * w).sum())
+from .grid import _edge_weights, _shape, _sides
 
 
 def _flat(a, b, c, d):
@@ -530,7 +406,7 @@ def make_stepper(N, dt, D_w, sheet=1.0, dyes=None, tol=None, sites=None, cross=N
 
     fields are tensors of the grid's shape, and so is what step returns: new ones, on the device and in the precision above,
     which are the caller's to keep or change.  The fields given are not changed; they may be on another device, or
-    be anything PyTorch makes a tensor of (the arrays of helpers.make_grid, for a start).  D_w and D_d, if they are
+    be anything PyTorch makes a tensor of (the arrays of make_grid, for a start).  D_w and D_d, if they are
     functions, are called with tensors: write them with arithmetic and tensor methods (0.01 * w.clamp(min=0))."""
     if precision not in ("float64", "float32"):
         raise ValueError(f'precision must be "float64" or "float32", not {precision!r}')
@@ -734,50 +610,3 @@ def make_stepper(N, dt, D_w, sheet=1.0, dyes=None, tol=None, sites=None, cross=N
 
     step.info = info
     return step
-
-
-def report(run, D_w, sheet, dt, step=None):
-    """Print what a run (from helpers.simulate) did: model, sheet, steps and time, water conservation, wet area, range of w.
-    Give it the stepper to also say how an adaptive run (one with a tol) chose its steps."""
-    W = run.frames["w"]
-    shape = tuple(W.shape[1:])
-    N = shape[0] if shape[0] == shape[1] else f"{shape[0]} x {shape[1]}"
-    a, b = _sides(sheet)
-    M0, M1 = total_water(W[0]), total_water(W[-1])
-    wet_cm2 = lambda w: float(cell_areas(shape)[torch.as_tensor(w) > 1e-3].sum()) * 1e4 * a * b    # area where w > 0.001, cm^2
-    label = getattr(D_w, "label", "D_w")
-    info = getattr(step, "info", None)
-    if info and info["tol"] is not None:
-        steps = (f"{info['substeps']} adaptive steps of {info['smallest']:.2g} to {info['largest']:.3g} s "
-                 f"(N = {N}, tol = {info['tol']:g}, {info['retried']} retried)")
-    else:
-        steps = f"{run.n_steps} steps (N = {N}, dt = {dt:g} s)"
-    print(f"{label} on a {_size(sheet)} cm sheet: {steps} in {run.elapsed:.1f} s, kept {len(run.times)} frames")
-    if info and info.get("held"):
-        print(f"total water: {M0:.6g} at t = 0, {M1:.6g} at t = {run.times[-1]:g} s ({M1 / M0:.3g} times as much: "
-              f"the water is held at {info['held']} grid points, which supply the rest)")
-    else:
-        print(f"total water: {M0:.6g} at t = 0, {M1:.6g} at t = {run.times[-1]:g} s (relative change {(M1 - M0) / M0:.1e})")
-    print(f"wet area (w > 0.001): {wet_cm2(W[0]):.2f} cm² at t = 0, {wet_cm2(W[-1]):.2f} cm² at t = {run.times[-1]:g} s")
-    print(f"w stayed within [{W.min():.3g}, {W.max():.3g}]")
-    for name in run.frames:                               # dyes: every field with a " bound" partner, or any non-w field
-        if name == "w" or name.endswith(" bound"):
-            continue
-        d = run.frames[name]
-        s = run.frames.get(name + " bound", 0 * d)
-        D0, D1 = total_water(d[0]) + total_water(s[0]), total_water(d[-1]) + total_water(s[-1])
-        print(f"dye {name}: {D0:.6g} at t = 0, {D1:.6g} at t = {run.times[-1]:g} s (relative change {(D1 - D0) / D0:.1e}); "
-              f"bound at the end {total_water(s[-1]) / D1:.0%}; smallest value {min(d.min(), s.min()):.2g}")
-
-
-def _size(sheet):
-    """A sheet's size in cm for printing: "5" for a square of side 0.05 m, "2x10" for a sheet 0.02 m by 0.1 m."""
-    a, b = _sides(sheet)
-    return f"{100 * a:g}" if a == b else f"{100 * a:g}x{100 * b:g}"
-
-
-def gif_name(prefix, D_w, sheet, N, dt, T, ext="gif"):
-    """e.g. water_drop_LETd_sheet5cm_N64_dt0.1_T600.gif (ext="png" for a lossless movie, see helpers.Run.save_movie);
-    a sheet that is not square gives ..._sheet2x10cm_N41x201_..."""
-    Nx, Ny = _shape(N)
-    return f"{prefix}_{getattr(D_w, 'tag', 'custom')}_sheet{_size(sheet)}cm_N{Nx if Nx == Ny else f'{Nx}x{Ny}'}_dt{dt:g}_T{T:g}.{ext}"

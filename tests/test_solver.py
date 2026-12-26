@@ -1,4 +1,4 @@
-"""Tests for paper.py, the water-on-paper solver shared by the water notebooks.  Run from anywhere: python tests/test_paper.py
+"""Tests for the water-on-paper solver shared by the water notebooks.  Run from anywhere: python tests/test_solver.py
 
 They use the solver only as the notebooks do: make_stepper and the helpers beside it, never the pieces inside it.
 What a run must do (follow an exact solution, conserve, stay >= 0, converge at its order) is checked on runs."""
@@ -7,16 +7,14 @@ matplotlib.use("Agg")
 import warnings; warnings.filterwarnings("ignore", "FigureCanvasAgg is non-interactive")
 from scipy.sparse import diags
 repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, repo)
-from helpers import simulate, make_grid
-from paper import Diffusivity, make_stepper, total_water, report, gif_name
-import paper
+import diffusion
+from diffusion import Diffusivity, gif_name, make_grid, make_stepper, report, simulate, total_water
 
 T64 = lambda a: torch.tensor(np.asarray(a, dtype=float))                # the solver's kind of field, from an array
 
 def cell_areas(N):
-    """paper.cell_areas as an array, to weigh the runs' kept frames (which are arrays) with."""
-    return paper.cell_areas(N).numpy()
+    """diffusion.cell_areas as an array, to weigh the runs' kept frames (which are arrays) with."""
+    return diffusion.cell_areas(N).numpy()
 
 def neumann_S(N):
     h = 1 / (N - 1)
@@ -75,7 +73,7 @@ def test_water_reaches_at_most_one_more_grid_point_per_step():
 
 D_MAX = 4.660e-4
 
-def letd(w):                       # the published LETd formula, written out independently of paper.py
+def letd(w):                       # the published LETd formula, written out independently of the package
     return D_MAX * w**0.004569 / (w**0.004569 + 12930 * (1 - w)**1.505)
 
 def D_of(w, model, **kw):
@@ -204,7 +202,7 @@ def test_from_a_rough_start_with_dry_points_everything_stays_finite_nonnegative_
     N, dt, T = 10, 5.0, 30.0
     w0 = bumpy_water(N)
     fields = {"w": w0, "ink": bumpy_dye(N) * w0, "ink bound": 0 * w0, "x": bumpy_dye(N, 1) * w0}
-    for limiter in (None,) + paper.LIMITERS:
+    for limiter in (None,) + diffusion.LIMITERS:
         for D_d in (0.0, 5e-10, lambda W: 1e-9 * W):
             for options in ({}, {"cross": {("ink", "x"): 1e-8, ("w", "x"): -1e-8}}, {"tol": 1e-3}):
                 dyes = {"ink": {"D_d": D_d, "k_a": 0.05, "k_r": 0.02}, "x": {"D_d": D_d}}
@@ -227,7 +225,7 @@ def test_evenly_dyed_water_stays_evenly_dyed_whatever_the_limiter():
         run = simulate({"w": w0, "ink": 0.3 * w0}, make_stepper(N, dt, Diffusivity("LETd"), 0.05, {"ink": {"D_d": 5e-10}}, limiter=limiter), dt, T)
         wet = run.final["w"] > 1e-3
         return np.abs(run.final["ink"][wet] / run.final["w"][wet] - 0.3).max()
-    for limiter in (None,) + paper.LIMITERS:
+    for limiter in (None,) + diffusion.LIMITERS:
         coarse, fine = drift(0.1, limiter), drift(0.025, limiter)
         print(f"    {limiter}: concentration off by {coarse:.1e} with dt = 0.1 and {fine:.1e} with dt = 0.025")
         assert coarse < 3e-3 and fine < coarse / 8, limiter
@@ -426,7 +424,7 @@ def test_report_says_how_the_steps_were_split():
 
 def dome_fields(N, binding=True):
     x, h, X, Y = make_grid(N)
-    w0 = paper.dome(X, Y, 0.45, 0.55, 0.2)
+    w0 = diffusion.dome(X, Y, 0.45, 0.55, 0.2)
     fields = {"w": w0, "a": 0.6 * w0, "b": 0.4 * w0}
     if binding:
         fields.update({"a bound": 0 * w0, "b bound": 0 * w0})
@@ -469,7 +467,7 @@ def test_the_dyes_are_second_order_in_space_and_first_order_with_the_upwind_rule
     upwind = space_orders(None)
     print(f"    upwind: order {upwind:.2f}")
     assert 0.7 < upwind < 1.4
-    for limiter in paper.LIMITERS:
+    for limiter in diffusion.LIMITERS:
         p = space_orders(limiter)
         print(f"    {limiter}: order {p:.2f}")
         assert p > 1.8, limiter
@@ -478,7 +476,7 @@ def test_the_default_is_the_first_of_the_limiters_and_not_the_upwind_rule():
     N, dt, T = 24, 2.0, 12.0
     fields = uneven_dome_fields(N)
     go = lambda **kw: simulate(fields, make_stepper(N, dt, Diffusivity("LETd"), 0.05, {"a": {}, "b": {}}, **kw), dt, T).final["a"]
-    assert np.array_equal(go(), go(limiter=paper.LIMITERS[0]))
+    assert np.array_equal(go(), go(limiter=diffusion.LIMITERS[0]))
     assert not np.array_equal(go(), go(limiter=None))
 
 def test_runs_with_a_limiter_conserve_the_dyes_and_keep_them_nonnegative():
@@ -486,7 +484,7 @@ def test_runs_with_a_limiter_conserve_the_dyes_and_keep_them_nonnegative():
     fields = dome_fields(N)
     dyes = {"a": {"D_d": 5e-10, "k_a": 0.05, "k_r": 0.02}, "b": {"D_d": 5e-10}}
     D = Diffusivity("LETd")
-    for limiter in paper.LIMITERS:
+    for limiter in diffusion.LIMITERS:
         for tol in (None, 1e-4):
             run = simulate(fields, make_stepper(N, dt, D, 0.05, dyes, tol=tol, limiter=limiter), dt, T)
             W = run.frames["w"]
@@ -509,7 +507,7 @@ def test_the_water_is_the_same_whatever_the_limiter():
 def test_a_turned_or_mirrored_sheet_gives_the_turned_or_mirrored_answer():
     N, dt, T = 24, 2.0, 20.0
     x, h, X, Y = make_grid(N)
-    w0 = np.minimum(paper.dome(X, Y, 0.4, 0.55, 0.22) + paper.dome(X, Y, 0.62, 0.4, 0.15), 1.0)
+    w0 = np.minimum(diffusion.dome(X, Y, 0.4, 0.55, 0.22) + diffusion.dome(X, Y, 0.62, 0.4, 0.15), 1.0)
     fields = {"w": w0, "a": w0 * (0.5 + 0.4 * np.tanh((X - 0.45) / 0.05)), "b": w0 * (0.5 + 0.4 * np.sin(9 * Y))}
     dyes = {"a": {"D_d": 5e-10}, "b": {"D_d": 2e-9}}
     D = Diffusivity("LETd")
@@ -543,18 +541,18 @@ def test_dyes_with_the_same_parameters_are_each_limited_by_their_own_concentrati
 
 def test_dome_is_peak_at_its_centre_and_dry_from_its_radius_out():
     x, h, X, Y = make_grid(41)
-    w = paper.dome(X, Y, 0.5, 0.25, 0.2, peak=0.8)
+    w = diffusion.dome(X, Y, 0.5, 0.25, 0.2, peak=0.8)
     r2 = (X - 0.5)**2 + (Y - 0.25)**2
     assert np.array_equal(w, 0.8 * np.maximum(0.0, 1 - r2 / 0.2**2))
     assert w[20, 10] == 0.8 and w[r2 >= 0.2**2].max() == 0.0 and w.min() == 0.0
-    assert np.array_equal(paper.dome(X, Y, 0.5, 0.25, 0.2), w / 0.8 * 1.0) or np.allclose(paper.dome(X, Y, 0.5, 0.25, 0.2), w / 0.8, rtol=1e-15)
+    assert np.array_equal(diffusion.dome(X, Y, 0.5, 0.25, 0.2), w / 0.8 * 1.0) or np.allclose(diffusion.dome(X, Y, 0.5, 0.25, 0.2), w / 0.8, rtol=1e-15)
 
 def test_pore_diffusivity_is_millington_quirk_slowed_by_the_inks_viscosity():
     w = T64([0.0, 0.25, 1.0])
     c = {"a": T64([0.0, 0.5, 1.0]), "b": T64([0.0, 0.5, 0.5])}
-    D = paper.pore_diffusivity(4e-10, porosity=0.68)
+    D = diffusion.pore_diffusivity(4e-10, porosity=0.68)
     assert np.allclose(D(w, c), 4e-10 * 0.68**(1 / 3) * w**(7 / 3), rtol=1e-14)
-    thick = paper.pore_diffusivity(4e-10, porosity=0.68, thicken=0.2)
+    thick = diffusion.pore_diffusivity(4e-10, porosity=0.68, thicken=0.2)
     assert np.allclose(thick(w, c), D(w, c) / (1 + 0.2 * (c["a"] + c["b"])), rtol=1e-14)
     fields = uneven_dome_fields(16)                                        # in a run the solver gives it the concentrations
     go = lambda D_d: simulate(fields, make_stepper(16, 2.0, Diffusivity("LETd"), 0.05, {"a": {"D_d": D_d}, "b": {}}), 2.0, 8.0).final["a"]
@@ -562,7 +560,7 @@ def test_pore_diffusivity_is_millington_quirk_slowed_by_the_inks_viscosity():
 
 def test_thickened_water_is_slower_by_the_inks_viscosity_and_keeps_the_papers_name():
     D = Diffusivity("LETd")
-    thick = paper.thickened(D, 0.2)
+    thick = diffusion.thickened(D, 0.2)
     w = T64([0.1, 0.5, 0.99])
     c = {"a": T64([0.0, 0.5, 1.0]), "b": T64([0.0, 0.5, 0.5])}
     assert torch.is_tensor(thick(w, c)) and np.allclose(thick(w, c), D(w) / (1 + 0.2 * (c["a"] + c["b"])), rtol=1e-14)
@@ -571,7 +569,7 @@ def test_thickened_water_is_slower_by_the_inks_viscosity_and_keeps_the_papers_na
     assert not np.array_equal(go(thick), go(D))
     assert "LETd" in thick.label and "0.2" in thick.label and thick.tag.startswith("LETd")
     assert gif_name("x", thick, 0.05, 8, 1, 2).startswith("x_LETd")
-    plain = paper.thickened(D, 0.0)
+    plain = diffusion.thickened(D, 0.0)
     assert np.array_equal(plain(w, c), D(w))
 
 # --- the couplings between species: shared binding sites, diffusivities that depend on the dyes, dye feedback on
@@ -866,13 +864,13 @@ def test_a_step_gives_new_tensors_and_leaves_the_fields_it_was_given_alone():
 def test_the_arrays_of_the_grid_lists_and_views_of_tensors_are_taken_too():
     N = 12
     x, h, X, Y = make_grid(N)
-    w0 = paper.dome(X, Y, 0.4, 0.55, 0.3)                                 # an array, as the notebooks make it
+    w0 = diffusion.dome(X, Y, 0.4, 0.55, 0.3)                                 # an array, as the notebooks make it
     assert isinstance(w0, np.ndarray)
     go = lambda w: make_stepper(N, 2.0, Diffusivity("LETd"), 0.05)({"w": w})["w"]
     want = go(T64(w0))
     for given in (w0, w0.tolist(), np.asfortranarray(w0), T64(w0.T).T):
         assert torch.equal(go(given), want)
-    assert torch.equal(paper.dome(T64(X), T64(Y), 0.4, 0.55, 0.3), T64(w0))  # and a drop on a grid of tensors is a tensor
+    assert torch.equal(diffusion.dome(T64(X), T64(Y), 0.4, 0.55, 0.3), T64(w0))  # and a drop on a grid of tensors is a tensor
 
 def test_single_precision_gives_nearly_the_same_run_and_says_so():
     N, dt, T = 32, 2.0, 40.0
@@ -947,7 +945,7 @@ def front_height(w_line, y, level=0.5):
 
 def test_cell_areas_of_any_sheet_add_up_to_the_sheet():
     for N in (9, (5, 9), (12, 4)):
-        areas = paper.cell_areas(N)
+        areas = diffusion.cell_areas(N)
         shape = (N, N) if isinstance(N, int) else N
         assert tuple(areas.shape) == shape and abs(float(areas.sum()) - 1) < 1e-14
         assert abs(total_water(np.ones(shape)) - 1) < 1e-14
@@ -970,7 +968,7 @@ def strip_start(N, sides, seed=0):
     """A wet patch with two dyes in it, nowhere near symmetric, on a sheet of that shape."""
     x, y = np.linspace(0, sides[0], N[0]), np.linspace(0, sides[1], N[1])
     X, Y = np.meshgrid(x, y, indexing="ij")
-    w = paper.dome(X, Y, 0.4 * sides[0], 0.3 * sides[1], 0.45 * min(sides), 0.9)
+    w = diffusion.dome(X, Y, 0.4 * sides[0], 0.3 * sides[1], 0.45 * min(sides), 0.9)
     return {"w": w, "a": 0.7 * w * (X > 0.4 * sides[0]), "a bound": 0 * w, "b": 0.3 * w, "b bound": 0.1 * w}
 
 STRIP_DYES = {"a": {"D_d": 2e-9, "k_a": 0.05, "k_r": 0.02}, "b": {"D_d": lambda w: 1e-9 * w, "k_a": 0.02, "k_r": 0.05}}
@@ -1121,11 +1119,11 @@ def test_dried_dye_on_paper_that_is_barely_damp_stays_finite_and_is_kept():
     N, sides = (7, 31), (0.006, 0.03)
     y, Y, bath, w0 = strip_in_water(N, sides, 0.005)
     X = np.linspace(0, sides[0], N[0])[:, None] + 0 * Y
-    spot = paper.dome(X, Y, 0.003, 0.009, 0.0025)
+    spot = diffusion.dome(X, Y, 0.003, 0.009, 0.0025)
     for precision, barely in (("float64", 1e-310), ("float32", 1e-42)):
         w = np.where(Y > 0.0065, barely * (Y < 0.012), np.where(bath, 1.0, 0.6))    # wet up to 6 mm, then barely damp, then dry
         f0 = {"w": w, "a": 0.5 * spot, "a bound": 0.5 * spot}
-        dyes = {"a": {"D_d": paper.pore_diffusivity(4e-10, 0.7), "k_a": 0.05, "k_r": 0.2}}
+        dyes = {"a": {"D_d": diffusion.pore_diffusivity(4e-10, 0.7), "k_a": 0.05, "k_r": 0.2}}
         f = simulate(f0, make_stepper(N, 1.0, Diffusivity("LETd"), sides, dyes, tol=1e-3, held=bath, precision=precision), 1.0, 30.0).final
         amount = f["a"] + f["a bound"]
         drift = (cell_areas(N) * amount).sum() / (cell_areas(N) * spot).sum() - 1

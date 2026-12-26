@@ -1,9 +1,9 @@
-"""Convergence cases for paper.py: a ladder from problems with exact answers up to the three-dyes run.
+"""Convergence cases for the solver: a ladder from problems with exact answers up to the three-dyes run.
 
-    python tests/convergence.py                 # the tables for every case
-    python tests/convergence.py barenblatt      # only the cases whose names contain a word
-    python tests/convergence.py --more          # one refinement further in dt and in N (slower)
-    python tests/convergence.py drops --path=2  # refine dt along with the grid, dt ~ h^2 (also 1, 3, ...)
+    python benchmarks/convergence.py                 # the tables for every case
+    python benchmarks/convergence.py barenblatt      # only the cases whose names contain a word
+    python benchmarks/convergence.py --more          # one refinement further in dt and in N (slower)
+    python benchmarks/convergence.py drops --path=2  # refine dt along with the grid, dt ~ h^2 (also 1, 3, ...)
 
 Each Case says what to solve, what the answer is if one is known, and which orders the solver is expected to
 reach; tests/test_convergence.py checks those.  To add a case, append one to CASES.
@@ -25,23 +25,21 @@ The six analytical benchmarks we settled on, and what there is to test against t
   5. dyes in evenly wet paper, Gaussians       case "still dyes"
   6. manufactured solutions                    NOT YET: the solver has no forcing term
 The formulas of 1 to 5 are for a sheet without edges: these cases stop before anything noticeable reaches one.
-The jump network (jump/) is NOT YET tested on any of them: it was trained with the LETd D(w) only, for which none
+The jump network (experiments/jump/) is NOT YET tested on any of them: it was trained with the LETd D(w) only, for which none
 of these are solutions.  It needs training on a constant D (1) or D0 w^p (3), or a forcing term (6), first.
 """
-import inspect, os, sys, warnings
+import inspect, sys, warnings
 from dataclasses import dataclass, field
 import numpy as np
 import torch
 from scipy.linalg import expm
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from helpers import make_grid
-from paper import Diffusivity, make_stepper
-import paper
+import diffusion
+from diffusion import Diffusivity, exact, make_grid, make_stepper
 
 
 def cell_areas(N):
-    """paper.cell_areas as an array, to weigh differences between runs with."""
-    return paper.cell_areas(N).numpy()
+    """diffusion.cell_areas as an array, to weigh differences between runs with."""
+    return diffusion.cell_areas(N).numpy()
 
 
 @dataclass
@@ -188,7 +186,7 @@ heat = Case(
     name="heat", about="constant D: exact in time, second order in space",
     start=lambda N: {"w": 0.5 + 0.3 * _mode(N)},
     D_w=lambda w: HEAT_D + 0 * w, T=5.0,
-    exact=lambda N: {"w": 0.5 + 0.3 * np.exp(-HEAT_D * MODE_RATE * 5.0) * _mode(N)},
+    exact=lambda N: {"w": exact.cosine(*make_grid(N)[2:], 5.0, HEAT_D)},
     N_time=17, dts=(2.5, 1.25, 0.625), Ns=(9, 17, 33, 65), dt_space=1.0,
     expect={"time": "exact", "space": {"w": 1.9}})
 
@@ -235,7 +233,7 @@ smooth_dye = Case(
     dyes={"ink": {"D_d": 1e-3, "k_a": 0.05, "k_r": 0.02}},
     N_time=33, dts=(0.5, 0.25, 0.125, 0.0625, 0.03125), Ns=(17, 33, 65, 129), dt_space=0.125,
     expect={"time": {"ink": 1.85, "ink bound": 1.85}, "space": {"ink": 1.8, "ink bound": 1.8}, "tol": {"ink": 1.4, "ink bound": 1.4}})
-    # (with make_stepper's limiter=None, the upwind rule, the dye is first order in space: tests/test_paper.py checks that)
+    # (with make_stepper's limiter=None, the upwind rule, the dye is first order in space: tests/test_solver.py checks that)
 
 
 # 5. Evenly dyed water: the dye must stay 0.3 w, and misses only because water and dye use different frozen matrices.
@@ -279,7 +277,7 @@ dome_dye = Case(
     expect={"time": {"ink": 1.7}, "space": {"ink": 1.7}, "tol": {"ink": 1.6}})
 
 
-# 8, 9. Three Gaussian bumps on LETd paper (5 cm sheet, SI units), below saturation and then at it: LETd is very
+# 8, 9. Three Gaussian bumps with LETd (5 cm sheet, SI units), below saturation and then at it: LETd is very
 #       stiff near w = 1, but nothing here is exactly dry.
 def _spots():
     return [(0.5 + 0.15 * np.cos(a), 0.5 + 0.15 * np.sin(a)) for a in np.radians([90, 210, 330])]
@@ -298,7 +296,7 @@ _three = dict(D_w=Diffusivity("LETd"), sheet=0.05, T=4.0, dyes={n: {"D_d": 5e-10
               N_time=65, dts=(0.4, 0.2, 0.1, 0.05, 0.025), Ns=(33, 65, 129), dt_space=0.05)
 
 bumps = Case(
-    name="bumps", about="three Gaussian bumps of peak 0.9 on LETd paper (no exact answer): close to second order",
+    name="bumps", about="three Gaussian bumps of peak 0.9 with LETd (no exact answer): close to second order",
     start=lambda N: _three_bumps(N, 0.9), **_three,
     expect={"time": {"w": 1.6, "cyan": 1.6}, "space": {"w": 1.8, "cyan": 1.8}, "tol": {"w": 1.6, "cyan": 1.6}})
 
@@ -309,14 +307,14 @@ soaked_bumps = Case(
     expect={"time": {"w": 0.5, "cyan": 0.5}, "space": {"w": 1.8, "cyan": 1.4}, "tol": {"w": 1.5, "cyan": 1.5}})
 
 
-# 10, 11. The three-dyes notebook's problem: three domes on dry LETd paper.  LETd's D_w jumps from 0 on dry paper to
+# 10, 11. The three-dyes notebook's problem: three domes on dry paper, with LETd, whose D_w jumps from 0 on dry paper to
 #         3.6e-8 m^2/s on barely wet paper, so the wet edge is steep and each step can wet only the next ring of points.
 def _three_drops(N, peak):
     x, h, X, Y = make_grid(N)
     return _dyed([peak * np.maximum(0.0, 1 - ((X - bx)**2 + (Y - by)**2) / 0.1**2) for bx, by in _spots()])
 
 drops = Case(
-    name="drops", about="three domes of peak 0.9 on dry LETd paper: the wet edge makes equal steps first order in time "
+    name="drops", about="three domes of peak 0.9 on dry paper, with LETd: the wet edge makes equal steps first order in time "
                         "and the grid about first order until it resolves the edge (second order from N = 257: --more); "
                         "adaptive steps do better",
     start=lambda N: _three_drops(N, 0.9), **_three,
@@ -374,7 +372,7 @@ cross_dyes = Case(
 _bound3 = lambda fields: {**fields, **{name + " bound": 0 * fields["w"] for name in ("cyan", "magenta", "yellow")}}
 _paper = Diffusivity("LETd")
 coupled_drops = Case(
-    name="coupled drops", about="the soaked drops with every coupling at once, on LETd paper",
+    name="coupled drops", about="the soaked drops with every coupling at once, with LETd",
     start=lambda N: _bound3(_three_drops(N, 1.0)), sheet=0.05, T=4.0,
     D_w=lambda w, c: _paper(w) / (1 + c["cyan"]),
     dyes={"cyan": {"D_d": lambda w, c: 5e-9 * (1 + 4 * c["magenta"]), "k_a": 0.05, "k_r": 0.01},
@@ -386,10 +384,9 @@ coupled_drops = Case(
 
 
 # The analytical benchmarks 1, 3, 4 and 5 (see the top of this file), where the cases above do not have them already.
-def _gaussian(N, t, D, at=(0.5, 0.5), width=0.05):      # a point source's Gaussian, of peak 1 and this width at t = 0
+def _gaussian(N, t, D, at=(0.5, 0.5)):                  # of peak 1 and width 0.05 at t = 0
     x, h, X, Y = make_grid(N)
-    t0 = width**2 / (2 * D)                             # its age at t = 0
-    return t0 / (t0 + t) * np.exp(-((X - at[0])**2 + (Y - at[1])**2) / (4 * D * (t0 + t)))
+    return exact.gaussian(X, Y, t, D, at)
 
 gaussian = Case(
     name="gaussian", about="constant D, a point source's Gaussian: exact in time, second order in space",
@@ -399,13 +396,9 @@ gaussian = Case(
     expect={"time": "exact", "space": {"w": 1.9}})
 
 
-def _barenblatt(N, t, p):                               # w_t = div(D0 w^p grad w), with the dome's D0, height and radius at t = 0
+def _barenblatt(N, t, p):                               # with the dome's D0, height and radius at t = 0
     x, h, X, Y = make_grid(N)
-    D0, A0, R0 = DOME["D0"], DOME["A0"], DOME["R0"]
-    t0 = p * R0**2 / (4 * D0 * (p + 1) * A0**p)         # its age at t = 0
-    s = (t0 + t)**(-1 / (p + 1))
-    C = (A0 * t0**(1 / (p + 1)))**p
-    return s * np.maximum(0.0, C - p * ((X - .5)**2 + (Y - .5)**2) / (4 * D0 * (p + 1)) * s)**(1 / p)
+    return exact.barenblatt(X, Y, t, p, DOME["D0"], radius=DOME["R0"], peak=DOME["A0"])
 
 steep_dome = Case(
     name="steep dome", about="D = 0.01 w^2, spreading into dry paper: exact (Barenblatt); the front is vertical, which limits the order",

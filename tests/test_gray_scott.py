@@ -1,10 +1,9 @@
-"""'diffusion stuff.ipynb' (on helpers.py) must match the original hand-written loop exactly.
+"""'diffusion stuff.ipynb' (on the diffusion package) must match the original hand-written loop exactly.
 Run from anywhere: python tests/test_nb2.py [NOTEBOOK]"""
 import json, os, sys, numpy as np, matplotlib
 matplotlib.use("Agg")
 from scipy.sparse import diags
 repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, repo)
 
 nb = json.load(open(sys.argv[1] if len(sys.argv) > 1 else os.path.join(repo, "diffusion stuff.ipynb")))
 cells = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
@@ -12,7 +11,7 @@ setup = [s for s in cells if "import" in s or "PATTERNS" in s or "u0 =" in s or 
 ns = {}
 for s in setup:
     exec("\n".join(l for l in s.splitlines() if not l.lstrip().startswith("%")), ns)
-from helpers import simulate
+from diffusion import simulate
 
 def reference(u, v, N, dt, T, Du, Dv, a, b, reactions):
     """The original loop (Gray-Scott from 'diffusion stuff', diffusion from 'HW05 fast' with v frozen)."""

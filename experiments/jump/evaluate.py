@@ -1,12 +1,12 @@
 """Score every method in the same way, against the solver.
 
-    .venv/bin/python jump/evaluate.py val                      all methods on the validation runs
-    .venv/bin/python jump/evaluate.py test --final             on the test runs (ood: the unusual fields)
-    .venv/bin/python jump/evaluate.py timing                   seconds per jump, on the CPU and the GPU
-    .venv/bin/python jump/evaluate.py verdict                  the criteria C1 to C4 of the plan, from the files above
+    .venv/bin/python experiments/jump/evaluate.py val                      all methods on the validation runs
+    .venv/bin/python experiments/jump/evaluate.py test --final             on the test runs (ood: the unusual fields)
+    .venv/bin/python experiments/jump/evaluate.py timing                   seconds per jump, on the CPU and the GPU
+    .venv/bin/python experiments/jump/evaluate.py verdict                  the criteria C1 to C4 of the plan, from the files above
 
-Results go to jump/results/.  The test and ood runs are for the end, once: they are refused without --final, and
-every look at them is recorded in jump/results/final_runs.log."""
+Results go to experiments/jump/results/.  The test and ood runs are for the end, once: they are refused without --final, and
+every look at them is recorded in experiments/jump/results/final_runs.log."""
 import argparse
 import datetime
 import hashlib
@@ -25,7 +25,7 @@ from jump.model import JumpOperator
 from jump.pod import R_VALUES, PODBasis, PODProjection
 from jump.solver import SolverJump
 
-RESULTS, FITTED, WEIGHTS = "jump/results", "jump/fitted", "jump/jump_net.pt"
+RESULTS, FITTED, WEIGHTS = "experiments/jump/results", "experiments/jump/fitted", "experiments/jump/jump_net.pt"
 OFF_GRID = (9.0, 45.0, 100.0, 450.0)                  # s: jumps between the stored frames
 SPLITS_IN_TWO = ((6.0, 6.0), (60.0, 60.0), (300.0, 300.0), (6.0, 594.0))
 BATCH = 50
@@ -58,7 +58,7 @@ def _score(method, w0, dt, true):
     return metrics.summarise(metrics.rows(metrics.errors(guess, true, start=w0)))
 
 
-def evaluate(methods, split, data_dir="jump/data", final=False, off_grid=False):
+def evaluate(methods, split, data_dir="experiments/jump/data", final=False, off_grid=False):
     """{method: {case: {measure: {"median", "p95", "worst"}}}}.  A case is where the jump starts and how long it is."""
     frames = _open(split, data_dir, final)
     at = lambda k: torch.tensor(np.array(frames[:, k]), dtype=torch.float64)
@@ -78,7 +78,7 @@ def evaluate(methods, split, data_dir="jump/data", final=False, off_grid=False):
     return out
 
 
-def consistency(op, split, data_dir="jump/data", final=False):
+def consistency(op, split, data_dir="experiments/jump/data", final=False):
     """Does the method agree with itself?  The largest difference between a jump and the same jump in two parts, and the
     error at 600 s after a hundred jumps of 6 s beside that of a single one."""
     frames = _open(split, data_dir, final)

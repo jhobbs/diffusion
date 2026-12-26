@@ -1,44 +1,120 @@
-"""Tests for helpers.py.  Run from anywhere: python tests/test_helpers.py"""
-import os, sys, warnings, tempfile
+"""Tests of the three ways to draw a run: diffusion.frame, panel and movie.  Run from anywhere: python tests/test_render.py"""
+import os, shutil, subprocess, sys, tempfile, warnings
 import numpy as np, matplotlib
 matplotlib.use("Agg")
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 import matplotlib.pyplot as plt
-from helpers import make_grid, make_sheet, field_limits, Panels, simulate, plot_fields, PAPER, side_by_side
+from PIL import Image
+from diffusion import PAPER, Panels, field_limits, frame, make_grid, make_sheet, movie, panel, simulate
 
-def add_one_in_place(f):                   # a careless step: modifies its input
-    f["w"] += 1.0
-    return f
+HOW = dict(only=["dyes"], slices=False, size=2)       # one square picture of 200 pixels a side
 
-def add_one(f):
-    return {"w": f["w"] + 1.0}
 
-def test_make_grid():
-    x, h, X, Y = make_grid(5)
-    assert np.allclose(x, [0, .25, .5, .75, 1]) and h == 0.25
-    assert X.shape == (5, 5) and X[3, 1] == 0.75 and Y[3, 1] == 0.25
+def a_run(cyan=1.0, T=4.0, **options):
+    """Dyes that fade by a fifth a step, on damp paper."""
+    x, h, X, Y = make_grid(16)
+    fields = {"w": X, "c": cyan * (X < 0.5) * (Y < 0.5), "y": 1.0 * (X < 0.5) * (Y < 0.25)}
+    style = {"dyes": {"mix": {"cyan": ["c"], "yellow": ["y"]}, "outline": ("w", 0.3)}}
+    return simulate(fields, lambda f: {k: 0.8 * v for k, v in f.items()}, 1.0, T, slice_y=0.1, style=style, **options)
 
-def test_frames_are_copies_even_if_step_works_in_place():
-    run = simulate({"w": np.zeros((4, 4))}, add_one_in_place, dt=1.0, T=5.0, n_frames=100)
-    assert list(run.times) == [0, 1, 2, 3, 4, 5]
-    assert [fr[0, 0] for fr in run.frames["w"]] == [0, 1, 2, 3, 4, 5]
 
-def test_final_state_is_last_frame_when_T_is_not_a_multiple_of_the_spacing():
-    run = simulate({"w": np.zeros((4, 4))}, add_one, dt=2.0, T=1002.0, n_frames=100)
-    assert run.times[0] == 0 and run.times[-1] == 1002.0 and run.n_steps == 501
-    assert run.final["w"][0, 0] == 501 and run.frames["w"][-1][0, 0] == 501
+def file(ext):
+    return os.path.join(tempfile.mkdtemp(), "t" + ext)
 
-def test_field_limits_and_run_clims():
-    run = simulate({"w": np.zeros((4, 4))}, add_one, dt=1.0, T=10.0, n_frames=5)
-    assert field_limits(run.frames) == {"w": (0.0, 10.0)}
-    assert run.clims == {"w": (0.0, 10.0)}
-    run2 = simulate({"w": np.zeros((4, 4))}, add_one, dt=1.0, T=10.0, n_frames=5, rescale_colors=True)
-    assert run2.clims is None
 
-def test_at_returns_nearest_kept_time():
-    run = simulate({"w": np.zeros((4, 4))}, add_one, dt=2.0, T=1002.0, n_frames=100)
-    fields, tk = run.at(999)
-    assert tk == 1000.0 and fields["w"][0, 0] == 500
+def frames_of(path):
+    im, out = Image.open(path), []
+    for k in range(im.n_frames):
+        im.seek(k); out.append(np.asarray(im.convert("RGB")))
+    return np.array(out)
+
+
+def refused(call, *words):
+    try:
+        call()
+    except ValueError as e:
+        assert all(word in str(e) for word in words), e
+    else:
+        raise AssertionError("should have been refused")
+
+
+def test_frame_is_the_last_state_or_the_kept_one_nearest_a_time():
+    run = a_run()
+    assert frame(run, **HOW).size == (200, 200)
+    assert np.array_equal(frame(run, **HOW), frame(run, 4.0, **HOW)) and not np.array_equal(frame(run, **HOW), frame(run, 0, **HOW))
+    assert np.array_equal(frame(run, 2.2, **HOW), frame(run, 2.0, **HOW))
+    path = file(".png")
+    assert np.array_equal(frame(run, 1.0, path, **HOW), np.asarray(Image.open(path).convert("RGB")))
+
+
+def test_frame_draws_plain_fields_before_there_is_a_run():
+    x, h, X, Y = make_grid(16)
+    assert frame({"w": X * Y}, size=2, slices=False).size == (225, 200)                     # a map and its colour bar
+    assert frame({"w": X * Y}, size=2, slice_y=0.5).size[0] > 400                           # and its slice
+    assert not np.array_equal(frame({"w": X}, size=2), frame({"w": X}, size=2, clims={"w": (0.0, 2.0)}))
+    x, y, X, Y = make_sheet((5, 21), (2.0, 10.0))
+    tall = frame({"w": X + Y}, sides=(2.0, 10.0), size=5)
+    assert tall.size[1] == 500 and tall.size[0] < 400                                       # a strip is drawn as a strip
+
+
+def test_colours_are_the_whole_runs_unless_asked_otherwise():
+    x, h, X, Y = make_grid(16)
+    run = simulate({"w": X}, lambda f: {"w": 0.5 * f["w"]}, 1.0, 3.0, style={"w": {"cmap": "gray"}})
+    middle = lambda t, **how: int(np.asarray(frame(run, t, size=2, **how))[100, 96].astype(int).sum())     # a point inside the map, 0 to 765
+    assert middle(0) > 200 and middle(3) < 60                                               # an eighth of the water: nearly black
+    assert middle(3, rescale_colors=True) > 200                                             # on its own scale: as light as at the start
+
+
+def test_panel_has_a_row_per_run_and_a_column_per_time():
+    a, b, times = a_run(), a_run(cyan=0.0), [0.0, 2.0, 4.0]
+    path = file(".png")
+    picture = np.asarray(panel([a, b], times, path, **HOW))
+    assert picture.shape == (400, 600, 3) and np.array_equal(picture, np.asarray(Image.open(path).convert("RGB")))
+    for row, run in enumerate((a, b)):
+        for col, t in enumerate(times):
+            assert np.array_equal(picture[200 * row:200 * (row + 1), 200 * col:200 * (col + 1)], frame(run, t, **HOW)), (row, col)
+    assert panel(a, times, **HOW).size == (600, 200)                                        # one run: one row
+
+
+def test_movie_keeps_every_pixel_as_drawn_and_shows_runs_next_to_each_other():
+    a, b = a_run(), a_run(cyan=0.0)
+    for ext in (".png", ".webp"):
+        for runs in (a, [a, b]):
+            path = file(ext)
+            movie(runs, path, fps=5, **HOW)
+            want = np.array([np.asarray(frame(runs, t, **HOW)) for t in a.times])
+            assert want.shape == (5, 200, 200 if runs is a else 400, 3) and np.array_equal(frames_of(path), want), ext
+            assert ext != ".png" or Image.open(path).info["duration"] == 200                # 5 frames a second
+
+
+def test_videos_are_lossless_too():
+    if not shutil.which("ffmpeg"):
+        print("    (no ffmpeg here: skipped)"); return
+    runs = [a_run(), a_run(cyan=0.0)]
+    want = np.array([np.asarray(frame(runs, t, **HOW)) for t in runs[0].times])
+    for ext in (".mp4", ".mkv"):
+        path = file(ext)
+        movie(runs, path, **HOW)
+        raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
+        assert np.array_equal(np.frombuffer(raw, np.uint8).reshape(want.shape), want), ext
+
+
+def test_gifs_have_a_frame_per_kept_time():
+    run = a_run()
+    path = file(".gif")
+    movie(run, path, fps=5, **HOW)
+    im = Image.open(path)
+    assert im.n_frames == len(run.times) == 5 and im.size == (200, 200) and im.info["duration"] == 200
+
+
+def test_what_cannot_be_drawn_is_refused():
+    run = a_run()
+    refused(lambda: movie(run, file(".avi")), ".avi", ".png")
+    refused(lambda: movie([run, a_run(T=6.0)], file(".png")), "same frames")
+    refused(lambda: panel([], [0.0]), "run")
+    refused(lambda: frame(run, only=["paper"]), "paper", "dyes")
+
+
+# ---- the panels every picture is made of ----
 
 def test_panels_constant_field_with_slice_has_no_warnings():
     with warnings.catch_warnings():
@@ -47,25 +123,13 @@ def test_panels_constant_field_with_slice_has_no_warnings():
         p.show({"u": np.ones((8, 8)), "v": np.zeros(64)}, 4.0, clims={"u": (1.0, 1.0), "v": (0.0, 0.0)})
     assert len(p.fig.axes) >= 4                     # map + slice per field (plus colour bars)
 
-def test_save_gif_writes_one_frame_per_kept_time():
-    from PIL import Image
-    x, h, X, Y = make_grid(16)
-    run = simulate({"w": X * Y}, lambda f: {"w": 0.9 * f["w"]}, dt=1.0, T=6.0, n_frames=100, slice_y=0.5)
-    path = os.path.join(tempfile.mkdtemp(), "t.gif")
-    run.save_gif(path, fps=5)
-    assert Image.open(path).n_frames == len(run.times) == 7
 
-def test_plot_and_live_view_run():
+def test_live_view_draws_while_it_runs():
     x, h, X, Y = make_grid(16)
     run = simulate({"u": X, "v": Y}, lambda f: {"u": 0.5 * f["u"], "v": f["v"] + 1}, dt=1.0, T=20.0,
                    n_frames=10, live_view=True, style={"u": {"cmap": "magma"}, "v": {"cmap": "viridis"}})
-    run.plot(); run.plot(7.0); run.plot(7.0, rescale_colors=True)
     assert run.style == {"u": {"cmap": "magma"}, "v": {"cmap": "viridis"}} and run.elapsed >= 0
 
-def test_plot_fields_before_a_run():
-    x, h, X, Y = make_grid(16)
-    plot_fields({"w": X * Y}, t=0, style={"w": {"cmap": "Blues"}}, slice_y=0.5)
-    plot_fields({"w": X * Y}, clims={"w": (0.0, 2.0)})
 
 def test_style_gamma_gives_a_power_colour_scale():
     from matplotlib.colors import PowerNorm
@@ -74,6 +138,7 @@ def test_style_gamma_gives_a_power_colour_scale():
     assert isinstance(p.maps["w"].norm, PowerNorm) and p.maps["w"].norm.gamma == 0.5
     assert not isinstance(p.maps["u"].norm, PowerNorm)           # unstyled fields stay linear
     assert p.maps["w"].get_cmap() is PAPER and PAPER(0.0)[:3] == (1.0, 1.0, 1.0)   # dry paper is pure white
+
 
 def test_style_edge_line_follows_the_field():
     x, h, X, Y = make_grid(16)
@@ -86,11 +151,13 @@ def test_style_edge_line_follows_the_field():
     p.show({"w": X}, 2.0)
     assert len(p.map_axes["w"].collections) == 1                    # old lines are removed, not piled up
 
+
 def test_style_constant_field_with_gamma_and_edge_has_no_warnings():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         p = Panels({"w": np.zeros((8, 8))}, style={"w": {"gamma": 0.5, "edge": 1e-3}}, slice_y=0.5)
         p.show({"w": np.ones((8, 8))}, 1.0, clims={"w": (1.0, 1.0)})
+
 
 def test_gif_with_style_redraws_the_edge_every_frame():
     from PIL import Image
@@ -98,8 +165,9 @@ def test_gif_with_style_redraws_the_edge_every_frame():
     run = simulate({"w": X}, lambda f: {"w": 0.8 * f["w"]}, dt=1.0, T=4.0, slice_y=0.5,
                    style={"w": {"cmap": PAPER, "gamma": 0.5, "edge": 0.3}})
     path = os.path.join(tempfile.mkdtemp(), "t.gif")
-    run.save_gif(path)
+    movie(run, path)
     assert Image.open(path).n_frames == len(run.times) == 5
+
 
 def dyed_paper(N=16):
     x, h, X, Y = make_grid(N)
@@ -109,6 +177,7 @@ def dyed_paper(N=16):
     style = {"dyes": {"mix": {"cyan": ["c", "c bound"], "yellow": ["y", "y bound"]}},
              "w": {"cmap": PAPER}}
     return fields, style, X, Y
+
 
 def test_mix_draws_the_dyes_as_one_picture_of_the_paper():
     fields, style, X, Y = dyed_paper()
@@ -125,6 +194,7 @@ def test_mix_draws_the_dyes_as_one_picture_of_the_paper():
     assert p.maps["dyes"].get_interpolation() == "bilinear"            # smooth like paper, not blocks of grid cells
     assert p.maps["w"].get_interpolation() != "bilinear"               # the field maps keep showing the grid
 
+
 def test_mix_scale_gamma_and_rescale():
     fields, style, X, Y = dyed_paper()
     fields = {k: 0.25 * v if k != "w" else v for k, v in fields.items()}  # a quarter strength
@@ -137,9 +207,11 @@ def test_mix_scale_gamma_and_rescale():
     rgb = np.asarray(p.maps["dyes"].get_array()).transpose(1, 0, 2)
     assert np.allclose(rgb[only_cyan], [0.0, 1.0, 1.0])
 
+
 def on_screen(light):
     """The standard (sRGB) curve from an amount of light, 0 to 1, to the number a screen takes for it."""
     return np.where(light <= 0.0031308, 12.92 * light, 1.055 * light ** (1 / 2.4) - 0.055)
+
 
 def test_mix_can_draw_dyes_by_the_light_they_absorb():
     fields, style, X, Y = dyed_paper()                                  # an amount of 1 of each dye where it is
@@ -158,6 +230,7 @@ def test_mix_can_draw_dyes_by_the_light_they_absorb():
         p.show(double, 1.0, clims)                                      #   whether or not the colours are rescaled
         assert np.allclose(picture()[only_cyan], [float(on_screen(0.01)), 1.0, 1.0])
 
+
 def test_equal_absorbances_of_cyan_magenta_and_yellow_make_grey_and_plenty_makes_black():
     N = 8
     x, h, X, Y = make_grid(N)
@@ -166,6 +239,7 @@ def test_equal_absorbances_of_cyan_magenta_and_yellow_make_grey_and_plenty_makes
         style = {"ink": {"mix": {"cyan": ["b"], "magenta": ["r"], "yellow": ["y"]}, "absorbs": True}}
         rgb = np.asarray(Panels(fields, style=style).maps["ink"].get_array())
         assert np.allclose(rgb, rgb[0, 0, 0]) and rgb.max() < darkest, amount       # the same in red, green and blue
+
 
 def test_mix_outline_follows_another_field():
     fields, style, X, Y = dyed_paper()
@@ -179,6 +253,7 @@ def test_mix_outline_follows_another_field():
     p.show(fields, 2.0)
     assert len(p.map_axes["dyes"].collections) == 1                     # old lines removed
 
+
 def test_mix_missing_field_is_an_error():
     fields, style, X, Y = dyed_paper()
     del fields["y bound"]
@@ -189,82 +264,17 @@ def test_mix_missing_field_is_an_error():
     else:
         raise AssertionError("a mix naming a field that isn't there must say so")
 
+
 def test_gif_and_plot_with_a_mix():
     from PIL import Image
     fields, style, X, Y = dyed_paper()
     style["dyes"]["outline"] = ("w", 0.3)
     run = simulate(fields, lambda f: {k: 0.8 * v for k, v in f.items()}, dt=1.0, T=4.0, slice_y=0.1, style=style)
-    run.plot(); run.plot(2.0, rescale_colors=True)
+    frame(run); frame(run, 2.0, rescale_colors=True)
     path = os.path.join(tempfile.mkdtemp(), "t.gif")
-    run.save_gif(path)
+    movie(run, path)
     assert Image.open(path).n_frames == len(run.times) == 5
 
-def test_gif_can_show_just_one_panel_bigger():
-    from PIL import Image
-    fields, style, X, Y = dyed_paper()
-    style["dyes"]["outline"] = ("w", 0.3)
-    run = simulate(fields, lambda f: {k: 0.8 * v for k, v in f.items()}, dt=1.0, T=4.0, slice_y=0.1, style=style)
-    path = os.path.join(tempfile.mkdtemp(), "t.gif")
-    run.save_gif(path, only=["dyes"], slices=False, size=6)
-    im = Image.open(path)
-    assert im.n_frames == len(run.times) == 5
-    assert im.size == (600, 600)                       # one square panel, 6 inches at 100 dpi, nothing else
-
-def drawn_frames(run, **how):
-    """Every kept frame as the pixels matplotlib draws for it, shape (frames, height, width, 3)."""
-    panels = Panels({n: f[0] for n, f in run.frames.items()}, run.times[0], run.clims, run.style,
-                    run.slice_y if how.get("slices", True) else None, how.get("only"), how.get("size", 4.0))
-    out = []
-    for k, t in enumerate(run.times):
-        panels.show({n: f[k] for n, f in run.frames.items()}, t, run.clims)
-        panels.fig.canvas.draw()
-        out.append(np.asarray(panels.fig.canvas.buffer_rgba())[..., :3].copy())
-    plt.close(panels.fig)
-    return np.array(out)
-
-def movie_run():
-    fields, style, X, Y = dyed_paper()
-    style["dyes"]["outline"] = ("w", 0.3)
-    return simulate(fields, lambda f: {k: 0.8 * v for k, v in f.items()}, dt=1.0, T=4.0, slice_y=0.1, style=style)
-
-def test_movies_keep_every_pixel_exactly_as_drawn():
-    from PIL import Image
-    run = movie_run()
-    how = dict(only=["dyes"], slices=False, size=3)
-    want = drawn_frames(run, **how)
-    assert len(np.unique(want[0].reshape(-1, 3), axis=0)) > 256        # more colours than a GIF can hold
-    for ext in (".png", ".webp"):
-        path = os.path.join(tempfile.mkdtemp(), "t" + ext)
-        run.save_movie(path, fps=5, **how)
-        im = Image.open(path)
-        assert im.n_frames == len(run.times) == 5, ext
-        got = []
-        for k in range(im.n_frames):
-            im.seek(k); got.append(np.asarray(im.convert("RGB")))
-        assert np.array_equal(np.array(got), want), ext
-        if ext == ".png":
-            assert im.info["duration"] == 200                           # 5 frames a second
-
-def test_video_movies_are_lossless_too():
-    import shutil, subprocess
-    if not shutil.which("ffmpeg"):
-        print("    (no ffmpeg here: skipped)"); return
-    run = movie_run()
-    want = drawn_frames(run, only=["dyes"], slices=False, size=3)
-    for ext in (".mp4", ".mkv"):
-        path = os.path.join(tempfile.mkdtemp(), "t" + ext)
-        run.save_movie(path, only=["dyes"], slices=False, size=3)
-        raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", path, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-                             capture_output=True).stdout
-        assert np.array_equal(np.frombuffer(raw, np.uint8).reshape(want.shape), want), ext
-
-def test_movie_format_must_be_one_it_can_write():
-    try:
-        movie_run().save_movie(os.path.join(tempfile.mkdtemp(), "t.avi"))
-    except ValueError as e:
-        assert ".png" in str(e) and ".avi" in str(e)
-    else:
-        raise AssertionError("an unknown movie format must be refused")
 
 def test_a_mix_can_have_its_own_title():
     fields, style, X, Y = dyed_paper()
@@ -273,53 +283,6 @@ def test_a_mix_can_have_its_own_title():
     assert panels.map_axes["dyes"].get_title() == "cyan binds, t = 3"
     plt.close(panels.fig)
 
-def test_pictures_are_what_the_movie_shows():
-    run = movie_run()
-    how = dict(only=["dyes"], slices=False, size=3)
-    assert np.array_equal(np.array(run.pictures(**how)), drawn_frames(run, **how))
-    some = run.pictures(times=[0.0, 2.2, 4.0], **how)                  # the kept frames nearest those times
-    assert np.array_equal(np.array(some), drawn_frames(run, **how)[[0, 2, 4]])
-
-def test_side_by_side_panel_has_a_row_per_run_and_a_column_per_time():
-    from PIL import Image
-    a, b = movie_run(), movie_run()
-    b.frames["c"] *= 0.0                                               # the second run has no cyan
-    how = dict(only=["dyes"], slices=False, size=2)
-    path = os.path.join(tempfile.mkdtemp(), "panel.png")
-    picture = side_by_side([a, b], path, times=[0.0, 2.0, 4.0], **how)
-    assert picture.size == (3 * 200, 2 * 200) and Image.open(path).size == picture.size
-    got = np.asarray(picture)
-    for row, run in enumerate((a, b)):
-        for col, tile in enumerate(run.pictures(times=[0.0, 2.0, 4.0], **how)):
-            assert np.array_equal(got[200 * row:200 * (row + 1), 200 * col:200 * (col + 1)], tile), (row, col)
-
-def test_side_by_side_movie_shows_the_runs_next_to_each_other():
-    from PIL import Image
-    a, b = movie_run(), movie_run()
-    b.frames["c"] *= 0.0
-    how = dict(only=["dyes"], slices=False, size=2)
-    path = os.path.join(tempfile.mkdtemp(), "both.png")
-    side_by_side([a, b], path, fps=5, **how)
-    im = Image.open(path)
-    assert im.n_frames == len(a.times) and im.size == (400, 200) and im.info["duration"] == 200
-    want = np.concatenate([np.array(a.pictures(**how)), np.array(b.pictures(**how))], axis=2)
-    for k in range(im.n_frames):
-        im.seek(k)
-        assert np.array_equal(np.asarray(im.convert("RGB")), want[k]), k
-
-def test_side_by_side_needs_runs_with_the_same_frames_and_a_file_for_a_movie():
-    a = movie_run()
-    fields, style, X, Y = dyed_paper()
-    longer = simulate(fields, lambda f: f, dt=1.0, T=6.0, style=style)
-    for call in (lambda: side_by_side([a, longer], os.path.join(tempfile.mkdtemp(), "x.png"), only=["dyes"]),
-                 lambda: side_by_side([a, a], only=["dyes"]),
-                 lambda: side_by_side([a, a], os.path.join(tempfile.mkdtemp(), "x.gif"), only=["dyes"])):
-        try:
-            call()
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("should have been refused")
 
 def test_panels_only_draws_the_named_panels():
     fields, style, X, Y = dyed_paper()
@@ -332,19 +295,15 @@ def test_panels_only_draws_the_named_panels():
     else:
         raise AssertionError("an unknown panel name must say what the panels are")
 
-# ---- sheets that are not square (a strip), slices up them, and runs that stop early ----
 
 def strip_fields(N=(5, 21), sides=(2.0, 10.0)):
     x, y, X, Y = make_sheet(N, sides)
     return x, y, {"w": X + 10 * Y, "ink": np.exp(-((X - 1)**2 + (Y - 4)**2)), "ink bound": 0.5 * np.exp(-((X - 1)**2 + (Y - 6)**2))}
 
+
 STRIP_STYLE = {"dyes": {"mix": {"cyan": ["ink", "ink bound"]}, "outline": ("w", 50.0), "marks": {2.0: "0.6", 1.0: "tab:blue"}},
                "w": {"edge": 50.0, "marks": {2.0: "0.6"}}}
 
-def test_make_sheet_gives_a_grid_on_a_sheet_that_is_not_square():
-    x, y, X, Y = make_sheet((3, 5), (0.02, 0.10))
-    assert np.allclose(x, [0, 0.01, 0.02]) and np.allclose(y, [0, 0.025, 0.05, 0.075, 0.10])
-    assert X.shape == Y.shape == (3, 5) and X[2, 1] == x[2] and Y[2, 1] == y[1]
 
 def test_pictures_of_a_sheet_that_is_not_square_have_its_shape_and_its_axes():
     x, y, fields = strip_fields()
@@ -362,6 +321,7 @@ def test_pictures_of_a_sheet_that_is_not_square_have_its_shape_and_its_axes():
         assert height == 5.0 and width < 1.5 * height                              # two narrow maps, not two squares
     finally:
         plt.close(panels.fig)
+
 
 def test_a_slice_along_x_stands_upright_next_to_the_map():
     x, y, fields = strip_fields()
@@ -385,6 +345,7 @@ def test_a_slice_along_x_stands_upright_next_to_the_map():
     finally:
         plt.close(panels.fig)
 
+
 def test_a_slice_along_y_works_on_a_sheet_that_is_not_square():
     x, y, fields = strip_fields()
     panels = Panels(fields, style=STRIP_STYLE, sides=(2.0, 10.0), slice_y=4.1)
@@ -396,6 +357,7 @@ def test_a_slice_along_y_works_on_a_sheet_that_is_not_square():
     finally:
         plt.close(panels.fig)
 
+
 def test_slices_along_both_x_and_y_are_refused():
     x, y, fields = strip_fields()
     try:
@@ -405,6 +367,7 @@ def test_slices_along_both_x_and_y_are_refused():
     else:
         raise AssertionError("expected ValueError")
 
+
 def test_marks_are_lines_across_the_map_at_their_heights():
     x, y, fields = strip_fields()
     panels = Panels(fields, style=STRIP_STYLE, sides=(2.0, 10.0))
@@ -413,6 +376,7 @@ def test_marks_are_lines_across_the_map_at_their_heights():
         assert across(panels.map_axes["dyes"]) == [1.0, 2.0] and across(panels.map_axes["w"]) == [2.0]
     finally:
         plt.close(panels.fig)
+
 
 def test_a_square_sheet_is_drawn_as_before():
     fields = {"w": np.arange(16.0).reshape(4, 4), "flat": np.arange(16.0)}        # a grid, and one flattened
@@ -425,45 +389,34 @@ def test_a_square_sheet_is_drawn_as_before():
     finally:
         plt.close(panels.fig)
 
-def test_a_run_stops_early_when_stop_says_so_and_keeps_the_state_it_stopped_at():
-    asked = []
-    def stop(fields):
-        asked.append(fields["w"][0, 0])
-        return fields["w"][0, 0] >= 7
-    run = simulate({"w": np.zeros((4, 4))}, add_one, dt=0.5, T=100.0, n_frames=50, stop=stop)     # keeps every 4th step
-    assert asked == [1, 2, 3, 4, 5, 6, 7]                                         # asked after every step
-    assert list(run.times) == [0, 2.0, 3.5] and run.n_steps == 7
-    assert [fr[0, 0] for fr in run.frames["w"]] == [0, 4, 7] and run.final["w"][0, 0] == 7
-    never = simulate({"w": np.zeros((4, 4))}, add_one, dt=0.5, T=3.0, stop=lambda fields: False)
-    assert list(never.times) == [0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0] and never.n_steps == 6
 
 def test_a_run_on_a_sheet_that_is_not_square_draws_itself_that_way():
     x, y, fields = strip_fields()
     grow = lambda f: {name: 1.1 * a for name, a in f.items()}
     run = simulate(fields, grow, 1.0, 3.0, style=STRIP_STYLE, sides=(2.0, 10.0), slice_x=1.0, size=5.0)
     assert run.frames["w"].shape == (4, 5, 21)
-    pictures = run.pictures(only=["dyes"])
-    assert len(pictures) == 4 and pictures[0].shape == (500, 500, 3)               # 5 inches high: the map (0.4) and its slice (0.6)
-    assert not np.array_equal(pictures[0], pictures[-1])
-    assert run.pictures([3.0], only=["dyes"], slices=False, size=4.0)[0].shape == (400, 160, 3)
+    first, last = frame(run, 0, only=["dyes"]), frame(run, only=["dyes"])
+    assert first.size == (500, 500)                                                # 5 inches high: the map (0.4) and its slice (0.6)
+    assert not np.array_equal(first, last)
+    assert frame(run, 3.0, only=["dyes"], slices=False, size=4.0).size == (160, 400)
     with tempfile.TemporaryDirectory() as folder:
         name = os.path.join(folder, "strip.png")
-        run.save_movie(name, only=["dyes"])
+        movie(run, name, only=["dyes"])
         from PIL import Image
-        movie = Image.open(name)
-        assert movie.n_frames == 4 and movie.size == (500, 500)
-    run.plot(); run.plot(1.0)
-    plot_fields(fields, style=STRIP_STYLE, sides=(2.0, 10.0), slice_x=1.0, size=5.0)
+        saved = Image.open(name)
+        assert saved.n_frames == 4 and saved.size == (500, 500)
+    assert frame(fields, style=STRIP_STYLE, sides=(2.0, 10.0), slice_x=1.0, size=5.0).size[1] == 500
     plt.close("all")
 
+
 if __name__ == "__main__":
-    import io, contextlib
+    import contextlib, io
     warnings.filterwarnings("ignore", "FigureCanvasAgg is non-interactive")
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     failed = 0
     for t in tests:
         try:
-            with contextlib.redirect_stdout(io.StringIO()):   # LiveView's display() prints reprs outside Jupyter
+            with contextlib.redirect_stdout(io.StringIO()):
                 t()
             print("PASS", t.__name__)
         except Exception as e:

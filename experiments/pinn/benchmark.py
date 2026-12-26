@@ -1,6 +1,6 @@
 """The trained PINN against the numerical solver, on the run of 'water drop.ipynb': accuracy and time.
 
-    python pinn/benchmark.py [pinn/water_drop_pinn.npz]
+    python experiments/pinn/benchmark.py [weights.npz]
 
 Both are asked for the same thing, the notebook's 101 frames (t = 0, 6, ..., 600 s) on an N x N grid, and both are
 compared with the same reference (the solver on a 509 grid with tight steps, see make_reference.py) at the times
@@ -17,10 +17,9 @@ import numpy as np
 from scipy.interpolate import RectBivariateSpline
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE)); sys.path.insert(0, HERE)
-from helpers import make_grid
-from paper import Diffusivity, make_stepper, dome
-from infer import WaterDropPINN
+from diffusion import Diffusivity, dome, make_grid, make_stepper
+from diffusion.networks import WaterDropPINN
+from diffusion.networks.water_drop import WEIGHTS
 
 SHEET, T, DT = 0.05, 600.0, 6.0
 DROPS = [(0.5, 0.5, 0.1)]
@@ -96,7 +95,7 @@ def torch_model(path):
 
 
 def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "water_drop_pinn.npz")
+    path = sys.argv[1] if len(sys.argv) > 1 else WEIGHTS
     ref = Reference()
     rows = []
     print(f"reference: solver, N = 509, tol = 1e-5; its own error is about {ref.own[0]:.1e} (largest), {ref.own[1]:.1e} (mean)")

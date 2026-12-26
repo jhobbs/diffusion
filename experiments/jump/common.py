@@ -1,4 +1,4 @@
-"""What everything in jump/ shares: the fixed grid, sheet, paper and times, the total water, the last step of every
+"""What everything in experiments/jump/ shares: the fixed grid, sheet, paper and times, the total water, the last step of every
 approximate method (stay within [0, 1], keep the water) and the checking of what a user hands in.
 
 A jump method is anything with a name that is called as method(w0, dt): w0 fields (B, N, N), dt seconds, and back
@@ -9,7 +9,7 @@ import sys
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from paper import Diffusivity, cell_areas
+from diffusion import Diffusivity, cell_areas
 
 N = 128                                               # grid points per side, edges included
 SHEET = 0.05                                          # m
@@ -24,7 +24,7 @@ MID_CASES = ((10, 10), (10, 50), (50, 10), (50, 50))  # the same from the middle
 
 @functools.lru_cache(maxsize=16)
 def areas(n, dtype, device):
-    """paper.cell_areas in the precision and on the device of the fields it multiplies."""
+    """diffusion.cell_areas in the precision and on the device of the fields it multiplies."""
     return cell_areas(n).to(device, dtype)
 
 

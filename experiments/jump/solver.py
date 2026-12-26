@@ -1,4 +1,4 @@
-"""The solver of paper.py as a jump method: the truth at times between the stored frames, the thing whose time the
+"""The solver of diffusion as a jump method: the truth at times between the stored frames, the thing whose time the
 others are measured against, and, with a coarser grid or tol, the cheaper classical ways to the same answer."""
 import multiprocessing
 import os
@@ -8,7 +8,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from jump import common
-from paper import make_stepper
+from diffusion import make_stepper
 
 
 def _resample(w, n):

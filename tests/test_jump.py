@@ -1,14 +1,12 @@
-"""The water jump (jump/): one evaluation from any water field to the field a time Δt later, the classical methods it
+"""The water jump (experiments/jump/): one evaluation from any water field to the field a time Δt later, the classical methods it
 is compared with, and the data and measures they share.  Everything is checked from outside: against the solver,
 against exact solutions, and for what must hold for any field (the water is kept, w stays in range).
 Run from anywhere: .venv/bin/python tests/test_jump.py"""
 import math, os, sys, tempfile
 import numpy as np
 import torch
-repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, repo)
-from helpers import make_grid
-from paper import Diffusivity, make_stepper
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "experiments"))
+from diffusion import Diffusivity, make_grid, make_stepper
 from jump import common, data, dmd, evaluate, linear, metrics, model, physics, pod, solver, train
 
 

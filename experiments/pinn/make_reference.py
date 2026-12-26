@@ -1,7 +1,7 @@
-"""Reference solutions of the water-drop problem from the numerical solver (paper.make_stepper), on fine grids,
+"""Reference solutions of the water-drop problem from the numerical solver (diffusion.make_stepper), on fine grids,
 to measure the PINN (and the solver's own everyday settings) against.  Never used for training.
 
-    python pinn/make_reference.py N tol        ->  pinn/ref/ref_N{N}_tol{tol}.npz
+    python experiments/pinn/make_reference.py N tol        ->  experiments/pinn/ref/ref_N{N}_tol{tol}.npz
 
 Kept: w at TIMES on the points the grid shares with the 128-point grid (N = 128, 255, 509 nest), the full-
 resolution line y = 0.5, and the whole grid at FULL_TIMES (as float32).  The run is a chain of steppers with frame spacings 0.001 ... 6 s, each with adaptive steps.
@@ -9,9 +9,7 @@ resolution line y = 0.5, and the whole grid at FULL_TIMES (as float32).  The run
 import os, sys, warnings
 from time import perf_counter
 import numpy as np
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from helpers import make_grid
-from paper import Diffusivity, make_stepper, dome
+from diffusion import Diffusivity, dome, make_grid, make_stepper
 
 SHEET, T = 0.05, 600.0
 DROPS = [(0.5, 0.5, 0.1)]

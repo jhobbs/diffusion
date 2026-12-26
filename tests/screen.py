@@ -25,8 +25,8 @@ from matplotlib.colors import to_rgb
 from scipy.spatial import cKDTree
 from skimage.color import rgb2lab, deltaE_ciede2000
 from skimage.measure import find_contours
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from helpers import _mix_colours, simulate
+from diffusion import simulate
+from diffusion.render import mix_colours
 
 TARGETS = {"mean dE00": 0.5, "99th percentile dE00": 1.0, "dye boundary shift, pixels": 0.5, "RMS RGB, levels": 0.5}
 
@@ -41,7 +41,7 @@ class Picture:
         self.image = ax.imshow(np.ones((N, N, 3)), origin="lower", extent=[0, 1, 0, 1], interpolation="bilinear")
 
     def __call__(self, amounts):
-        rgb = _mix_colours(amounts, self.colours, [self.scale] * len(amounts), self.gamma)
+        rgb = mix_colours(amounts, self.colours, [self.scale] * len(amounts), self.gamma)
         self.image.set_data(rgb.transpose(1, 0, 2))
         self.fig.canvas.draw()
         return np.asarray(self.fig.canvas.buffer_rgba())[..., :3].copy()
@@ -95,7 +95,7 @@ def edge_shift(w, ref_w, pixels, level=1e-3):
 
 
 def compare(run, ref, mix, pixels=727, scale=1.0, gamma=1.0, edge=1e-3):
-    """Worst-frame on-screen differences between two runs (helpers.Run) at the times they both kept.
+    """Worst-frame on-screen differences between two runs (diffusion.Run) at the times they both kept.
     mix = {colour: [field, ...]} as in the notebook's style.  Returns {name: value}, the TARGETS first."""
     amounts = lambda r, k: [sum(np.asarray(r.frames[f][k], float) for f in fields) for fields in mix.values()]
     pairs = [(k, int(np.argmin(np.abs(ref.times - t)))) for k, t in enumerate(run.times) if np.abs(ref.times - t).min() < 1e-6]
