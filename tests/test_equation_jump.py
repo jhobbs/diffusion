@@ -6,7 +6,7 @@ import math, os, sys, tempfile
 import torch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "experiments"))
 from diffusion import cell_areas, make_grid, make_stepper
-from equation_jump import fields, model, physics, train
+from equation_jump import fields, model, physics, score, train
 
 N = 33
 x, h, X, Y = make_grid(N)
@@ -134,6 +134,35 @@ def test_a_short_training_run_lowers_the_residual_and_keeps_its_best_weights():
     op = model.EquationJump.load(r["best_path"])
     assert op.N == N and abs(train.validation(op) / r["best_val"] - 1) < 1e-4
     assert os.path.exists(os.path.join(out, "tiny", "log.txt"))
+
+
+# --- scoring against exact solutions ----------------------------------------------------------------------------------
+
+def test_the_scored_cases_are_the_agreed_ones_and_start_from_their_exact_solutions():
+    cs = score.cases(129)
+    count = lambda family: sum(c.family == family for c in cs)
+    assert [count(f) for f in ("gaussian", "cosine", "sums", "flat")] == [12, 20, 40, 3]
+    for c in cs:
+        assert c.start.shape == c.answer.shape == (129, 129) and 0 < c.tau <= 0.05
+        assert 0 <= float(c.start.min()) and float(c.start.max()) <= 1
+    assert max(float(c.start.max()) for c in cs if c.family == "gaussian") > 0.99
+
+
+def test_the_solver_meets_the_targets_so_they_can_be_met():
+    rows = score.score(score.solver_jump)
+    v = score.verdict(rows)
+    print(f"    the solver: largest {v['largest']:.2%}, average {v['average']:.3%}")
+    assert v["met"] and 0.002 < v["largest"] < 0.006 and v["average"] < 2e-4 and v["bound_holds"] is None
+    assert all(-1e-9 < r["lowest"] and r["highest"] < 1 + 1e-9 for r in rows)
+
+
+def test_a_jump_that_does_nothing_fails_and_a_bound_that_is_too_small_is_caught():
+    nothing = lambda w0, tau: w0
+    solver = score.score(score.solver_jump)
+    zero = lambda w0, tau: torch.zeros(len(w0), dtype=torch.float64)
+    v = score.verdict(score.score(nothing, bound=zero), solver)
+    assert not v["met"] and v["largest"] > 0.05 and v["bound_holds"] is False
+    assert score.verdict(score.score(score.solver_jump, bound=zero), solver)["bound_holds"] is True
 
 
 if __name__ == "__main__":
