@@ -6,7 +6,7 @@ import math, os, sys, tempfile
 import torch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "experiments"))
 from diffusion import cell_areas, make_grid, make_stepper
-from equation_jump import physics
+from equation_jump import model, physics
 
 N = 33
 x, h, X, Y = make_grid(N)
@@ -52,6 +52,68 @@ def test_the_bound_is_above_the_true_error_and_not_far_above():
     error = physics.rms(fading(0.9)(START, tau) - fading(1.0)(START, tau))
     bound = physics.bound(fading(0.9), START, tau, steps=64)
     assert (error <= bound).all() and (bound < 5 * error).all()
+
+
+# --- the network ------------------------------------------------------------------------------------------------------
+
+def fresh():
+    return model.EquationJump.fresh(width=8, N=N, seed=0).to(dtype=torch.float64)
+
+
+FIELDS = torch.rand((4, N, N), dtype=torch.float64, generator=torch.Generator().manual_seed(1))
+water = lambda w: (cell_areas(N) * w).sum(dim=(1, 2))
+
+
+def test_no_time_gives_the_start_exactly():
+    assert torch.equal(fresh()(FIELDS, 0.0), FIELDS)
+
+
+def test_an_untrained_network_already_moves_water_and_keeps_all_of_it():
+    tau = torch.tensor([1e-9, 0.0005, 0.005, 0.05])
+    out = fresh()(FIELDS, tau)
+    assert torch.isfinite(out).all()
+    assert (out[0] - FIELDS[0]).abs().max() < 1e-3 and (out[1:] - FIELDS[1:]).abs().max() > 1e-6
+    assert (water(out) / water(FIELDS) - 1).abs().max() < 1e-12
+
+
+def test_one_field_or_many_and_one_time_or_one_each():
+    op = fresh()
+    many = op(FIELDS, 0.01)
+    assert many.shape == (4, N, N) and op(FIELDS[0], 0.01).shape == (N, N)
+    assert torch.allclose(op(FIELDS[0], 0.01), many[0], rtol=0, atol=1e-12)
+    assert torch.allclose(op(FIELDS.numpy(), [0.01] * 4), many, rtol=0, atol=1e-12)
+
+
+def test_what_it_was_not_made_for_is_refused():
+    op, bad = fresh(), FIELDS.clone()
+    bad[0, 0, 0] = float("nan")
+    for w, tau in ((torch.zeros(N + 1, N + 1), 0.01), (bad, 0.01), (FIELDS, -0.01), (FIELDS, 0.06),
+                   (FIELDS, float("nan")), (FIELDS, [0.01] * 3)):
+        try:
+            op(w, tau)
+        except ValueError:
+            continue
+        raise AssertionError(f"not refused: field {tuple(w.shape)}, tau {tau}")
+    try:
+        model.EquationJump.fresh(width=8, N=30)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a grid the network cannot halve must be refused")
+
+
+def test_saved_weights_give_the_same_answers():
+    op = fresh()
+    path = os.path.join(tempfile.mkdtemp(), "w.pt")
+    op.save(path)
+    again = model.EquationJump.load(path).to(dtype=torch.float64)
+    assert again.N == N and torch.equal(again(FIELDS, 0.02), op(FIELDS, 0.02))
+
+
+def test_its_own_bound_and_the_time_for_a_real_sheet():
+    b = fresh().bound(FIELDS, torch.full((4,), 0.01, dtype=torch.float64))
+    assert b.shape == (4,) and torch.isfinite(b).all() and (b > 0).all()
+    assert abs(model.tau_of(D=1e-7, t=600.0, sheet=0.05) - 0.024) < 1e-15
 
 
 if __name__ == "__main__":

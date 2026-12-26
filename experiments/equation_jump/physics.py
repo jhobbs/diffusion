@@ -8,10 +8,14 @@ TAU_MAX.  So time is placed on a log scale, s = place(tau), and the residual is 
 error fed in per unit of s (times a constant)."""
 import functools
 import math
+import warnings
 
 import torch
 
 from diffusion import cell_areas
+
+# (PyTorch warns about its own internals the first time a derivative is carried forward on Python 3.14)
+warnings.filterwarnings("ignore", "`torch.jit.script` is not supported", FutureWarning)
 
 TAU_MAX = 0.05                                        # the longest jump: a single half wave across the sheet has faded to 0.6
 
