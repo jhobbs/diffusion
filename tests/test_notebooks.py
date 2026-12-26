@@ -1,5 +1,6 @@
-"""The water notebooks run on the shared paper.py, and 'three dyes' starts from three equal drops (domes, as in
-'water drop') at the corners of an equilateral triangle.  The notebooks' setup cells are run here (not the run, GIF or plot cells).
+"""The water notebooks run on the shared paper.py; 'three dyes' starts from three equal drops (domes, as in
+'water drop') at the corners of an equilateral triangle, 'mixed drop' from one drop of black ink, and 'paper strip'
+from a dried spot of that ink on a strip that stands in water.  The notebooks' setup cells are run here (not the run, GIF or plot cells).
 Run from anywhere: python tests/test_notebooks.py"""
 import json, os, sys, numpy as np, matplotlib
 matplotlib.use("Agg")
@@ -189,6 +190,72 @@ def test_dye_effects_runs_every_mechanism_and_each_one_changes_the_picture():
                 change = max(np.abs(f[n] + f[n + " bound"] - first[n] - first[n + " bound"]).max() for n in names)
                 print(f"    {key}: {label!r} changes the dyes by up to {change:.3f}")
                 assert change > 1e-3, (key, label, change)       # (the least, "repel", is 0.004 this early on this grid)
+
+
+def test_paper_strip_starts_dry_above_the_water_with_a_dried_spot_on_the_pencil_line():
+    ns = load("paper strip.ipynb", spacing=0.001)
+    check_uses_the_shared_solver(ns)
+    f, strip, depth, line = ns["fields0"], ns["strip"], ns["depth"], ns["line"]
+    assert ns["N"] == (21, 101) and all(a.shape == (21, 101) for a in f.values())
+    X, Y = ns["X"], ns["Y"]
+    assert X.max() == strip[0] and Y.max() == strip[1]                        # the grid is the strip, in metres
+    assert np.array_equal(f["w"], np.where(Y <= depth + 1e-9, 1.0, 0.0))      # full in the water, dry above it
+    assert np.array_equal(ns["in_water"], f["w"] == 1) and ns["in_water"][:, :11].all() and not ns["in_water"][:, 11:].any()
+    assert line - ns["spot_radius"] > depth                                   # the spot is clear of the water
+    r = np.hypot(X - strip[0] / 2, Y - line)
+    for name in ns["dyes"]:
+        dried = f[name + " bound"]
+        assert not f[name].any()                                              # nothing in solution: there is no water there
+        assert dried[10, 20] == ns["mix"][name] == dried.max()                # the spot's middle: mid-strip, on the line
+        assert not dried[r >= ns["spot_radius"]].any() and (dried[r < 0.9 * ns["spot_radius"]] > 0).all()
+        assert not dried[f["w"] > 0].any()
+    assert ns["water_edge"](f) == Y[0, 10] and not ns["taken_out"](f)
+
+
+def test_paper_strip_is_drawn_white_with_a_black_spot_and_the_two_lines():
+    from helpers import Panels
+    import matplotlib.pyplot as plt
+    ns = load("paper strip.ipynb", spacing=0.001)
+    f, look = ns["fields0"], ns["style"]["dyes"]
+    assert {field for parts in look["mix"].values() for field in parts} == set(f) - {"w"}     # the picture shows all the dye
+    assert set(look["labels"].values()) == set(ns["dyes"])
+    assert ns["sides"] == (2.0, 10.0) and set(look["marks"]) == {2.0, 1.0}    # cm: the pencil line and the water's surface
+    panels = Panels(f, style=ns["style"], only=["dyes"], sides=ns["sides"], slice_x=ns["slice_x"], size=ns["size"])
+    rgb = np.asarray(panels.maps["dyes"].get_array()).transpose(1, 0, 2)
+    assert list(panels.maps["dyes"].get_extent()) == [0, 2, 0, 10]
+    plt.close(panels.fig)
+    print(f"    the spot's middle is drawn {np.round(rgb[10, 20], 3)}")
+    assert rgb[10, 20].max() < 0.1 and np.ptp(rgb[10, 20]) < 1e-12            # black, and neither bluish, reddish nor yellowish
+    no_ink = sum(f[name + " bound"] for name in ns["dyes"]) == 0
+    assert np.allclose(rgb[no_ink], 1.0, rtol=0, atol=1e-12)                  # paper without ink is white, wet or dry
+
+
+def test_paper_strip_is_taken_out_before_the_water_reaches_the_top_with_the_dyes_drawn_apart_in_order():
+    # a short, narrow strip on a coarse grid: 1 cm x 5 cm, a point every mm
+    from helpers import simulate
+    ns = load("paper strip.ipynb", strip=(0.01, 0.05), spacing=0.001)
+    N, f0, dyes, strip, line, Y = ns["N"], ns["fields0"], ns["dyes"], ns["strip"], ns["line"], ns["Y"]
+    step = paper.make_stepper(N, ns["dt"], paper.thickened(ns["D_w"], ns["thicken"]), strip, dyes, tol=ns["tol"], sites=ns["sites"], held=ns["in_water"])
+    run = simulate(f0, step, ns["dt"], ns["T"], stop=ns["taken_out"])
+    f, t_end = run.final, run.times[-1]
+    edge = ns["water_edge"](f)
+    print(f"    taken out after {t_end:g} s with the water's edge at {100 * edge:.1f} cm of {100 * strip[1]:g}")
+    assert t_end < ns["T"] and strip[1] - ns["leave"] <= edge < strip[1]      # in time: the top is still dry
+    assert all(ns["water_edge"]({"w": frame}) < strip[1] - ns["leave"] for frame in run.frames["w"][:-1])    # and not a step too late
+    assert all(np.array_equal(frame[ns["in_water"]], f0["w"][ns["in_water"]]) for frame in run.frames["w"])   # the paper in the water stays full
+    assert np.abs(f["w"] - f["w"][:1]).max() == 0                             # the water is the same all the way across
+    area, y = paper.cell_areas(N).numpy(), Y[0]
+    middle = {}
+    for name in dyes:
+        amount = f[name] + f[name + " bound"]
+        assert abs(paper.total_water(amount) / paper.total_water(f0[name + " bound"]) - 1) < 1e-12 and min(f[name].min(), f[name + " bound"].min()) >= 0
+        below = np.cumsum((area * amount).sum(axis=0))
+        middle[name] = float(np.interp(0.5 * below[-1], below, y))            # the height with half of the dye below it
+    share = {name: p["k_r"] / (p["k_a"] + p["k_r"]) for name, p in dyes.items()}
+    by_binding = sorted(dyes, key=lambda name: -share[name])                  # weakest binder first
+    print("    " + ", ".join(f"{name} at {100 * middle[name]:.2f} cm (R_f {(middle[name] - line) / (edge - line):.2f}, k_r / (k_a + k_r) = {share[name]:.2f})" for name in by_binding))
+    assert all(middle[a] > middle[b] + 0.001 for a, b in zip(by_binding, by_binding[1:]))     # in order, at least 1 mm apart
+    assert all(line + 0.003 < middle[name] < edge for name in dyes)           # all carried up from the line, none past the water
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ import numpy as np, matplotlib
 matplotlib.use("Agg")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # the repo root
 import matplotlib.pyplot as plt
-from helpers import make_grid, field_limits, Panels, simulate, plot_fields, PAPER, side_by_side
+from helpers import make_grid, make_sheet, field_limits, Panels, simulate, plot_fields, PAPER, side_by_side
 
 def add_one_in_place(f):                   # a careless step: modifies its input
     f["w"] += 1.0
@@ -331,6 +331,130 @@ def test_panels_only_draws_the_named_panels():
         assert "paper" in str(e) and "dyes" in str(e)
     else:
         raise AssertionError("an unknown panel name must say what the panels are")
+
+# ---- sheets that are not square (a strip), slices up them, and runs that stop early ----
+
+def strip_fields(N=(5, 21), sides=(2.0, 10.0)):
+    x, y, X, Y = make_sheet(N, sides)
+    return x, y, {"w": X + 10 * Y, "ink": np.exp(-((X - 1)**2 + (Y - 4)**2)), "ink bound": 0.5 * np.exp(-((X - 1)**2 + (Y - 6)**2))}
+
+STRIP_STYLE = {"dyes": {"mix": {"cyan": ["ink", "ink bound"]}, "outline": ("w", 50.0), "marks": {2.0: "0.6", 1.0: "tab:blue"}},
+               "w": {"edge": 50.0, "marks": {2.0: "0.6"}}}
+
+def test_make_sheet_gives_a_grid_on_a_sheet_that_is_not_square():
+    x, y, X, Y = make_sheet((3, 5), (0.02, 0.10))
+    assert np.allclose(x, [0, 0.01, 0.02]) and np.allclose(y, [0, 0.025, 0.05, 0.075, 0.10])
+    assert X.shape == Y.shape == (3, 5) and X[2, 1] == x[2] and Y[2, 1] == y[1]
+
+def test_pictures_of_a_sheet_that_is_not_square_have_its_shape_and_its_axes():
+    x, y, fields = strip_fields()
+    panels = Panels(fields, style=STRIP_STYLE, sides=(2.0, 10.0), size=5.0)
+    try:
+        assert panels.names == ["w", "dyes"]
+        for name in panels.names:
+            assert list(panels.maps[name].get_extent()) == [0, 2, 0, 10]
+            assert panels.maps[name].get_array().shape[:2] == (21, 5)             # rows up the strip, columns across it
+            assert panels.map_axes[name].get_aspect() == 1.0                       # a cm across is a cm up
+        assert np.array_equal(np.asarray(panels.maps["w"].get_array()), fields["w"].T)
+        assert np.allclose(panels.x, x) and np.allclose(panels.y, y)
+        assert panels.edges["w"] is not None and panels.outlines["dyes"] is not None    # the level lines are drawn on such a grid too
+        width, height = panels.fig.get_size_inches()
+        assert height == 5.0 and width < 1.5 * height                              # two narrow maps, not two squares
+    finally:
+        plt.close(panels.fig)
+
+def test_a_slice_along_x_stands_upright_next_to_the_map():
+    x, y, fields = strip_fields()
+    panels = Panels(fields, t=3.0, style=STRIP_STYLE, sides=(2.0, 10.0), slice_x=1.4)
+    try:
+        assert panels.i == 3 and x[3] == 1.5 and panels.j is None                 # the grid line nearest x = 1.4
+        line, lax = panels.lines["w"], panels.line_axes["w"]
+        assert np.array_equal(line.get_xdata(), fields["w"][3, :]) and np.array_equal(line.get_ydata(), y)   # the field across, y up
+        assert lax.get_ylim() == (0, 10) and lax.get_ylabel() == "$y$"
+        lo, hi = fields["w"].min(), fields["w"].max()
+        assert lax.get_xlim()[0] < lo and lax.get_xlim()[1] > hi
+        assert lax.get_title() == "$w(1.5, y, t=3)$"
+        ink_line, = panels.lines["dyes"]
+        assert np.allclose(ink_line.get_xdata(), (fields["ink"] + fields["ink bound"])[3, :])
+        assert panels.line_axes["dyes"].get_title() == "dye along x = 1.5, t = 3"
+        other = {name: 2 * f for name, f in fields.items()}
+        panels.show(other, 4.0, {"w": (0.0, 300.0)})
+        assert np.array_equal(line.get_xdata(), other["w"][3, :]) and np.array_equal(line.get_ydata(), y)
+        assert lax.get_xlim() == (-15.0, 315.0) and lax.get_ylim() == (0, 10)
+        assert np.allclose(ink_line.get_xdata(), 2 * (fields["ink"] + fields["ink bound"])[3, :])
+    finally:
+        plt.close(panels.fig)
+
+def test_a_slice_along_y_works_on_a_sheet_that_is_not_square():
+    x, y, fields = strip_fields()
+    panels = Panels(fields, style=STRIP_STYLE, sides=(2.0, 10.0), slice_y=4.1)
+    try:
+        assert panels.j == 8 and y[8] == 4.0 and panels.i is None
+        line = panels.lines["w"]
+        assert np.array_equal(line.get_xdata(), x) and np.array_equal(line.get_ydata(), fields["w"][:, 8])
+        assert panels.line_axes["w"].get_xlim() == (0, 2) and panels.line_axes["w"].get_title() == "$w(x, 4, t=0)$"
+    finally:
+        plt.close(panels.fig)
+
+def test_slices_along_both_x_and_y_are_refused():
+    x, y, fields = strip_fields()
+    try:
+        Panels(fields, sides=(2.0, 10.0), slice_x=1.0, slice_y=4.0)
+    except ValueError as e:
+        assert "slice_x" in str(e) and "slice_y" in str(e)
+    else:
+        raise AssertionError("expected ValueError")
+
+def test_marks_are_lines_across_the_map_at_their_heights():
+    x, y, fields = strip_fields()
+    panels = Panels(fields, style=STRIP_STYLE, sides=(2.0, 10.0))
+    try:
+        across = lambda ax: sorted(float(l.get_ydata()[0]) for l in ax.lines if len(set(l.get_ydata())) == 1)
+        assert across(panels.map_axes["dyes"]) == [1.0, 2.0] and across(panels.map_axes["w"]) == [2.0]
+    finally:
+        plt.close(panels.fig)
+
+def test_a_square_sheet_is_drawn_as_before():
+    fields = {"w": np.arange(16.0).reshape(4, 4), "flat": np.arange(16.0)}        # a grid, and one flattened
+    panels = Panels(fields, slice_y=0.5, size=4.0)
+    try:
+        assert tuple(panels.fig.get_size_inches()) == (4.0 * 4 * 1.125, 4.0)
+        assert all(list(panels.maps[name].get_extent()) == [0, 1, 0, 1] for name in fields)
+        assert np.array_equal(np.asarray(panels.maps["flat"].get_array()), fields["w"].T)
+        assert np.array_equal(panels.lines["w"].get_ydata(), fields["w"][:, panels.j])
+    finally:
+        plt.close(panels.fig)
+
+def test_a_run_stops_early_when_stop_says_so_and_keeps_the_state_it_stopped_at():
+    asked = []
+    def stop(fields):
+        asked.append(fields["w"][0, 0])
+        return fields["w"][0, 0] >= 7
+    run = simulate({"w": np.zeros((4, 4))}, add_one, dt=0.5, T=100.0, n_frames=50, stop=stop)     # keeps every 4th step
+    assert asked == [1, 2, 3, 4, 5, 6, 7]                                         # asked after every step
+    assert list(run.times) == [0, 2.0, 3.5] and run.n_steps == 7
+    assert [fr[0, 0] for fr in run.frames["w"]] == [0, 4, 7] and run.final["w"][0, 0] == 7
+    never = simulate({"w": np.zeros((4, 4))}, add_one, dt=0.5, T=3.0, stop=lambda fields: False)
+    assert list(never.times) == [0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0] and never.n_steps == 6
+
+def test_a_run_on_a_sheet_that_is_not_square_draws_itself_that_way():
+    x, y, fields = strip_fields()
+    grow = lambda f: {name: 1.1 * a for name, a in f.items()}
+    run = simulate(fields, grow, 1.0, 3.0, style=STRIP_STYLE, sides=(2.0, 10.0), slice_x=1.0, size=5.0)
+    assert run.frames["w"].shape == (4, 5, 21)
+    pictures = run.pictures(only=["dyes"])
+    assert len(pictures) == 4 and pictures[0].shape == (500, 500, 3)               # 5 inches high: the map (0.4) and its slice (0.6)
+    assert not np.array_equal(pictures[0], pictures[-1])
+    assert run.pictures([3.0], only=["dyes"], slices=False, size=4.0)[0].shape == (400, 160, 3)
+    with tempfile.TemporaryDirectory() as folder:
+        name = os.path.join(folder, "strip.png")
+        run.save_movie(name, only=["dyes"])
+        from PIL import Image
+        movie = Image.open(name)
+        assert movie.n_frames == 4 and movie.size == (500, 500)
+    run.plot(); run.plot(1.0)
+    plot_fields(fields, style=STRIP_STYLE, sides=(2.0, 10.0), slice_x=1.0, size=5.0)
+    plt.close("all")
 
 if __name__ == "__main__":
     import io, contextlib

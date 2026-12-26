@@ -2,7 +2,8 @@
 the live view, and GIFs.  The notebooks supply the physics: initial fields and a step function.
 
 Fields are dicts of name -> array on the grid, e.g. {"u": u, "v": v} or {"w": w}.  An array can have
-shape (N, N), indexed [i, j] for (x_i, y_j), or be flattened to length N*N in the same order.
+shape (N, N), indexed [i, j] for (x_i, y_j), or be flattened to length N*N in the same order.  On a sheet
+that is not square (make_sheet) it has shape (Nx, Ny), and the pictures are told the sheet's sides.
 
     run = simulate({"w": w0}, step, dt, T)   # step(fields) -> fields advances one time step
     plot_fields({"w": w0})                   # a picture before any run
@@ -35,13 +36,23 @@ def make_grid(N):
     return x, x[1] - x[0], X, Y
 
 
+def make_sheet(N, sides):
+    """A grid on a sheet that is not square: N = (points along x, points along y), edges included, on
+    [0, sides[0]] x [0, sides[1]].  Returns x, y, X, Y with X[i, j] = x_i, Y[i, j] = y_j."""
+    x, y = np.linspace(0, sides[0], N[0]), np.linspace(0, sides[1], N[1])
+    X, Y = np.meshgrid(x, y, indexing="ij")
+    return x, y, X, Y
+
+
 def field_limits(fields):
     """{name: (min, max)} over everything in each entry: one snapshot, or all frames of a run."""
     return {name: (float(np.min(w)), float(np.max(w))) for name, w in fields.items()}
 
 
 def _square(w):
-    """(N, N) or (N*N,) -> (N, N), indexed [i, j] for (x_i, y_j)."""
+    """A field as a grid indexed [i, j] for (x_i, y_j): (Nx, Ny) as it is, and (N*N,) -> (N, N)."""
+    if np.ndim(w) == 2:
+        return np.asarray(w)
     n = int(round(np.sqrt(np.size(w))))
     return np.reshape(w, (n, n))
 
@@ -69,11 +80,18 @@ def _absorb_colours(amounts, colours):
 class Panels:
     """One map per field, each with its own colour bar.  With slice_y, each map is followed by a line plot
     of that field along y = slice_y (the grid line nearest it), whose vertical range matches the colour bar.
+    With slice_x instead, the line plot is along x = slice_x and stands upright next to the map: y runs up it
+    as on the map, and the field's value across.
+
+    sides = (width, height) of a sheet that is not the unit square: the axes then run from 0 to those, and the
+    maps have that shape.
 
     style = {name: {...}} sets how each field is drawn; every key is optional:
         "cmap":  colour map (default: magma, viridis, ... in field order)
         "gamma": colour stretch; 1 is linear, 0.5 a square root, which brings out small values
         "edge":  draw a line on the map where the field equals this value (e.g. a wet edge)
+        "marks": {y: colour}: draw a line across the map at each of these heights (a pencil line, a water level);
+                 a mix can have them too
 
     A style entry with "mix" draws several fields as one picture of dyes on white paper instead:
         "mix":     {colour: [field, ...]}: each dye's colour (any matplotlib colour) and the fields that add up
@@ -95,8 +113,10 @@ class Panels:
     of the figure in inches.
     """
 
-    def __init__(self, fields, t=0.0, clims=None, style=None, slice_y=None, only=None, size=4.0):
+    def __init__(self, fields, t=0.0, clims=None, style=None, slice_y=None, only=None, size=4.0, sides=None, slice_x=None):
         style = style or {}
+        if slice_x is not None and slice_y is not None:
+            raise ValueError("the line plots are along x = slice_x or along y = slice_y: give one of the two, not both")
         self.mixes = {name: look for name, look in style.items() if "mix" in look}
         mixed = {}
         for name, look in self.mixes.items():
@@ -118,52 +138,89 @@ class Panels:
         self.edge_levels = {name: style.get(name, {}).get("edge") for name in self.names}
         self.edges = {name: None for name in self.names}           # the current edge line of each field
         self.outlines = {name: None for name in self.mixes}         # the current outline of each mix
-        self.slice_y = slice_y
-        per_field = 1 if slice_y is None else 2
-        width = sum((1.0 if name in self.mixes else 1.125) + (1.125 if slice_y is not None else 0) for name in self.names)
-        self.fig, axes = plt.subplots(1, per_field * len(self.names), squeeze=False, constrained_layout=True,
-                                      figsize=(size * width, size))    # a map with a colour bar is 1.125 times as wide
+        self.slice_y, self.slice_x = slice_y, slice_x
+        sliced = slice_x is not None or slice_y is not None
+        per_field = 2 if sliced else 1
+        nx, ny = _square(fields[next(iter(fields))]).shape
+        a, b = sides or (1.0, 1.0)
+        self.x, self.y = np.linspace(0, a, nx), np.linspace(0, b, ny)
+        self.extent = [0, a, 0, b]
+        self.i = None if slice_x is None else int(np.argmin(np.abs(self.x - slice_x)))     # the slice is along x = x[i]
+        self.j = None if slice_y is None else int(np.argmin(np.abs(self.y - slice_y)))     #   or along y = y[j]
+        wide = 1.0 if a == b else max(a / b, 0.4)    # a map's width over its height (a narrow one still needs room for its labels)
+        beside = 1.125 if slice_x is None else 0.6   # a slice plot's: an upright one is narrower
+        widths = [width for name in self.names
+                  for width in [wide if name in self.mixes else wide + 0.125] + ([beside] if sliced else [])]    # a colour bar adds 0.125
+        self.fig, axes = plt.subplots(1, len(widths), squeeze=False, constrained_layout=True, figsize=(size * sum(widths), size),
+                                      gridspec_kw=None if a == b else {"width_ratios": widths})
         axes = axes[0]
-        n = _square(fields[next(iter(fields))]).shape[0]
-        self.x = np.linspace(0, 1, n)
-        self.j = None if slice_y is None else int(np.argmin(np.abs(self.x - slice_y)))
 
         self.maps, self.map_axes, self.lines, self.line_axes = {}, {}, {}, {}
         for k, name in enumerate(self.names):
             ax = axes[per_field * k]
             if name in self.mixes:
-                self._add_mix(name, ax, axes[per_field * k + 1] if slice_y is not None else None)
+                self._add_mix(name, ax, axes[per_field * k + 1] if sliced else None)
                 continue
             look = style.get(name, {})
             cmap = look.get("cmap", DEFAULT_CMAPS[k % len(DEFAULT_CMAPS)])
             gamma = look.get("gamma", 1)
-            self.maps[name] = ax.imshow(_square(fields[name]).T, origin="lower", extent=[0, 1, 0, 1], cmap=cmap,
+            self.maps[name] = ax.imshow(_square(fields[name]).T, origin="lower", extent=self.extent, cmap=cmap,
                                         norm=None if gamma == 1 else PowerNorm(gamma))
             self.fig.colorbar(self.maps[name], ax=ax, shrink=0.85)
-            ax.set_xlabel("$x$"); ax.set_ylabel("$y$")
+            self._finish_map(ax, look)
             self.map_axes[name] = ax
-            if slice_y is not None:
-                y_j = self.x[self.j]
-                ax.axhline(y_j, color="0.5", lw=0.8, ls="--")          # where the slice is taken
+            if sliced:
                 lax = axes[per_field * k + 1]
-                (self.lines[name],) = lax.plot(self.x, _square(fields[name])[:, self.j], color="C0")
-                lax.set_xlim(0, 1)
-                lax.set_xlabel("$x$")
-                lax.grid(alpha=0.3)
+                self._start_slice(ax, lax)
+                self.lines[name] = self._plot_slice(lax, self._cut(_square(fields[name])), color="C0")
                 self.line_axes[name] = lax
         self.show(fields, t, clims)
 
+    def _finish_map(self, ax, look):
+        ax.set_xlabel("$x$"); ax.set_ylabel("$y$")
+        for height, colour in look.get("marks", {}).items():
+            ax.axhline(height, color=colour, lw=0.8)
+
+    # The slice plots.  Along y = y[j] they are ordinary: x across, the field up.  Along x = x[i] they stand upright
+    # next to the map: y up, as on the map, and the field across.
+    def _cut(self, w):
+        """The field along the slice."""
+        return w[:, self.j] if self.i is None else w[self.i, :]
+
+    def _start_slice(self, ax, lax):
+        if self.i is None:
+            ax.axhline(self.y[self.j], color="0.5", lw=0.8, ls="--")       # where the slice is taken
+            lax.set_xlim(0, self.x[-1]); lax.set_xlabel("$x$")
+        else:
+            ax.axvline(self.x[self.i], color="0.5", lw=0.8, ls="--")
+            lax.set_ylim(0, self.y[-1]); lax.set_ylabel("$y$")
+        lax.grid(alpha=0.3)
+
+    def _plot_slice(self, lax, values, **how):
+        return lax.plot(self.x, values, **how)[0] if self.i is None else lax.plot(values, self.y, **how)[0]
+
+    def _show_slice(self, lax, lines, values, lo, hi):
+        """Put new values (one set per line) on a slice plot whose field axis runs from lo to hi."""
+        for line, v in zip(lines, values):
+            line.set_ydata(v) if self.i is None else line.set_xdata(v)
+        lax.set_ylim(lo, hi) if self.i is None else lax.set_xlim(lo, hi)
+
+    @property
+    def _slice_at(self):
+        return f"y = {self.y[self.j]:.3g}" if self.i is None else f"x = {self.x[self.i]:.3g}"
+
     def _add_mix(self, name, ax, lax):
         look = self.mixes[name]
-        self.maps[name] = ax.imshow(np.ones((len(self.x), len(self.x), 3)), origin="lower", extent=[0, 1, 0, 1],
+        self.maps[name] = ax.imshow(np.ones((len(self.y), len(self.x), 3)), origin="lower", extent=self.extent,
                                     interpolation="bilinear")    # smooth between grid points, like paper
-        ax.set_xlabel("$x$"); ax.set_ylabel("$y$")
+        self._finish_map(ax, look)
         self.map_axes[name] = ax
         if lax is not None:
-            ax.axhline(self.x[self.j], color="0.5", lw=0.8, ls="--")
-            self.lines[name] = [lax.plot(self.x, 0 * self.x, color=0.75 * np.asarray(to_rgb(colour)), label=look.get("labels", {}).get(colour, str(colour)))[0]
-                                for colour in look["mix"]]
-            lax.set_xlim(0, 1); lax.set_xlabel("$x$"); lax.grid(alpha=0.3); lax.legend(fontsize="small")
+            self._start_slice(ax, lax)
+            nothing = 0 * (self.x if self.i is None else self.y)
+            self.lines[name] = [self._plot_slice(lax, nothing, color=0.75 * np.asarray(to_rgb(colour)),
+                                                 label=look.get("labels", {}).get(colour, str(colour))) for colour in look["mix"]]
+            lax.legend(fontsize="small")
             self.line_axes[name] = lax
 
     def _show_mix(self, name, fields, t, rescale):
@@ -182,14 +239,12 @@ class Panels:
             field, level = look["outline"]
             w = _square(fields[field])
             if w.min() < level < w.max():
-                self.outlines[name] = self.map_axes[name].contour(self.x, self.x, w.T, levels=[level],
+                self.outlines[name] = self.map_axes[name].contour(self.x, self.y, w.T, levels=[level],
                                                                   colors="k", linewidths=0.8)
-        if self.slice_y is not None:
-            for line, a in zip(self.lines[name], amounts):
-                line.set_ydata(a[:, self.j])
+        if name in self.line_axes:
             hi = max(scales) if not rescale else max(a.max() for a in amounts) or 1.0
-            self.line_axes[name].set_ylim(-0.05 * hi, 1.05 * hi)
-            self.line_axes[name].set_title(f"dye along y = {self.x[self.j]:.3g}, t = {t:g}")
+            self._show_slice(self.line_axes[name], self.lines[name], [self._cut(a) for a in amounts], -0.05 * hi, 1.05 * hi)
+            self.line_axes[name].set_title(f"dye along {self._slice_at}, t = {t:g}")
 
     def show(self, fields, t, clims=None):
         """Draw the fields at time t on the colour scales clims ({name: (lo, hi)}; None: rescale to these fields)."""
@@ -209,26 +264,27 @@ class Panels:
                 self.edges[name].remove()                               # the previous frame's edge line
                 self.edges[name] = None
             if level is not None and w.min() < level < w.max():        # only if the field crosses the level
-                self.edges[name] = self.map_axes[name].contour(self.x, self.x, w.T, levels=[level],
+                self.edges[name] = self.map_axes[name].contour(self.x, self.y, w.T, levels=[level],
                                                                colors="k", linewidths=0.8)
-            if self.slice_y is not None:
+            if name in self.line_axes:
                 pad = 0.05 * (hi - lo) or 0.05 * abs(hi) or 0.05     # never a zero-height range
-                self.lines[name].set_ydata(w[:, self.j])
-                self.line_axes[name].set_ylim(lo - pad, hi + pad)
-                self.line_axes[name].set_title(f"${name}(x, {self.x[self.j]:.3g}, t={t:g})$")
+                self._show_slice(self.line_axes[name], [self.lines[name]], [self._cut(w)], lo - pad, hi + pad)
+                at = f"x, {self.y[self.j]:.3g}" if self.i is None else f"{self.x[self.i]:.3g}, y"
+                self.line_axes[name].set_title(f"${name}({at}, t={t:g})$")
 
 
-def plot_fields(fields, t=0.0, clims=None, style=None, slice_y=None):
-    """Plot some fields once, e.g. the initial condition before a run (after a run, use run.plot)."""
-    Panels(fields, t, clims, style, slice_y)
+def plot_fields(fields, t=0.0, clims=None, style=None, slice_y=None, sides=None, slice_x=None, size=4.0):
+    """Plot some fields once, e.g. the initial condition before a run (after a run, use run.plot).
+    sides, slice_x and size (the picture's height in inches) are as in Panels."""
+    Panels(fields, t, clims, style, slice_y, None, size, sides, slice_x)
     plt.show()
 
 
 class LiveView(Panels):
     """Panels shown below the running cell; update() redraws them in place."""
 
-    def __init__(self, fields, t=0.0, clims=None, style=None, slice_y=None):
-        super().__init__(fields, t, clims, style, slice_y)
+    def __init__(self, fields, t=0.0, clims=None, style=None, slice_y=None, sides=None, slice_x=None, size=4.0):
+        super().__init__(fields, t, clims, style, slice_y, None, size, sides, slice_x)
         plt.close(self.fig)                      # keep the inline backend from also printing a static copy
         self.handle = display(self.fig, display_id=True)    # None outside Jupyter (e.g. a plain script)
 
@@ -244,14 +300,20 @@ class Run:
     All pictures share one colour scale over the whole run (clims) unless rescale_colors is True,
     in which case each picture rescales to its own min and max."""
 
-    def __init__(self, times, frames, n_steps, elapsed, rescale_colors, style, slice_y):
+    def __init__(self, times, frames, n_steps, elapsed, rescale_colors, style, slice_y, sides=None, slice_x=None, size=4.0):
         self.times = times                      # 1D array, times[0] = 0, times[-1] = final time
         self.frames = frames                    # {name: array (n_frames, N, N)}, frames[name][k] at times[k]
         self.n_steps = n_steps
         self.elapsed = elapsed                  # wall-clock seconds spent in the time loop
         self.rescale_colors = rescale_colors
         self.style = style                      # how each field is drawn (see Panels)
-        self.slice_y = slice_y
+        self.slice_y, self.slice_x = slice_y, slice_x
+        self.sides = sides                      # (width, height) of a sheet that is not the unit square
+        self.size = size                        # the pictures' height in inches
+
+    def _panels(self, fields, t, clims, only=None, slices=True, size=None):
+        return Panels(fields, t, clims, self.style, self.slice_y if slices else None, only, size or self.size,
+                      self.sides, self.slice_x if slices else None)
 
     @property
     def final(self):
@@ -270,14 +332,16 @@ class Run:
         """Plot the kept frame closest to t (default: the final state).  rescale_colors overrides the run's setting."""
         fields, tk = self.at(self.times[-1] if t is None else t)
         rescale = self.rescale_colors if rescale_colors is None else rescale_colors
-        plot_fields(fields, tk, None if rescale else field_limits(self.frames), self.style, self.slice_y)
+        self._panels(fields, tk, None if rescale else field_limits(self.frames))
+        plt.show()
 
-    def save_gif(self, filename="movie.gif", fps=10, only=None, slices=True, size=4.0):
+    def save_gif(self, filename="movie.gif", fps=10, only=None, slices=True, size=None):
         """One GIF frame per kept frame, drawn like plot().  only = [panel, ...] keeps just those panels,
-        slices=False leaves out the slice plots, and size is the picture's height in inches (100 pixels each)."""
+        slices=False leaves out the slice plots, and size is the picture's height in inches (100 pixels each;
+        default: the run's, which is 4 unless simulate was given another)."""
         clims = self.clims
         first, t0 = self.at(self.times[0])
-        panels = Panels(first, t0, clims, self.style, self.slice_y if slices else None, only, size)
+        panels = self._panels(first, t0, clims, only, slices, size)
 
         def update(k):
             panels.show({name: fr[k] for name, fr in self.frames.items()}, self.times[k], clims)
@@ -289,13 +353,13 @@ class Run:
         print(f"saved {len(self.times)} frames to {filename}")
 
 
-    def pictures(self, times=None, only=None, slices=True, size=4.0):
+    def pictures(self, times=None, only=None, slices=True, size=None):
         """The kept frames as the pixels plot() would draw: a list of arrays (height, width, 3).  times = [t, ...]
         gives just the kept frames nearest those times; only, slices and size are as in save_gif."""
         clims = self.clims
         ks = range(len(self.times)) if times is None else [int(np.argmin(np.abs(self.times - t))) for t in times]
         first, t0 = self.at(self.times[0])
-        panels = Panels(first, t0, clims, self.style, self.slice_y if slices else None, only, size)
+        panels = self._panels(first, t0, clims, only, slices, size)
         try:
             out = []
             for k in ks:
@@ -306,7 +370,7 @@ class Run:
             plt.close(panels.fig)
         return out
 
-    def save_movie(self, filename, fps=10, only=None, slices=True, size=4.0):
+    def save_movie(self, filename, fps=10, only=None, slices=True, size=None):
         """Like save_gif, but lossless: every pixel is saved exactly as drawn (a GIF has only 256 colours per
         frame, which bands smooth colours).  The file's extension picks the format:
             .png   animated PNG: plays in browsers and in JupyterLab (some image viewers show only the first frame)
@@ -318,7 +382,7 @@ class Run:
             raise ValueError(f"cannot write a {ext or 'no-extension'} movie: use .png, .webp, .mp4 or .mkv (or save_gif for a GIF)")
         clims = self.clims
         first, t0 = self.at(self.times[0])
-        panels = Panels(first, t0, clims, self.style, self.slice_y if slices else None, only, size)
+        panels = self._panels(first, t0, clims, only, slices, size)
 
         def drawn():                                      # each kept frame as the pixels on the canvas
             for k, t in enumerate(self.times):
@@ -350,7 +414,7 @@ class Run:
         print(f"saved {len(self.times)} frames to {filename}")
 
 
-def side_by_side(runs, filename=None, times=None, fps=10, only=None, slices=False, size=4.0):
+def side_by_side(runs, filename=None, times=None, fps=10, only=None, slices=False, size=None):
     """Several runs in one picture, to compare them.  Each run is drawn as in its own movie (only, slices and size
     are as in save_gif), so give the runs styles that say which is which (a mix's "title").
 
@@ -386,13 +450,17 @@ def _array(field):
     return np.array(field, dtype=float)
 
 
-def simulate(fields0, step, dt, T, n_frames=100, live_view=False, rescale_colors=False, style=None, slice_y=None):
+def simulate(fields0, step, dt, T, n_frames=100, live_view=False, rescale_colors=False, style=None, slice_y=None,
+             sides=None, slice_x=None, size=4.0, stop=None):
     """Run from t = 0 to t = T with step(fields) -> fields, and return a Run.
+
+    stop = a function of the fields (as step returns them) that says True when the run should end before T: it is
+    asked after every step, and the state it stopped at is the run's last frame.
 
     About n_frames frames are kept, evenly spaced; the first is t = 0 and the last is the final state, so the
     last GIF frame and run.plot() always show the same thing.  Frames are copies, so a step may work in place.
     The fields are arrays or PyTorch tensors, whichever step takes and gives; the frames kept are always arrays.
-    style and slice_y say how the pictures are drawn (see Panels).
+    style, slice_y, slice_x, sides and size (the pictures' height in inches) say how the pictures are drawn (see Panels).
 
     The live view (if on) rescales its colours every redraw when rescale_colors is True.  Otherwise its scale
     is the range of every frame kept so far: it only widens, and by the end equals the run's colour scale.
@@ -405,21 +473,24 @@ def simulate(fields0, step, dt, T, n_frames=100, live_view=False, rescale_colors
     times = [0.0]
     kept = {name: [fields[name].copy()] for name in names}
     seen = field_limits(fields)                                  # range of the kept frames so far
-    view = LiveView(fields, 0.0, None, style, slice_y) if live_view else None
+    view = LiveView(fields, 0.0, None, style, slice_y, sides, slice_x, size) if live_view else None
 
     start = perf_counter()
     for n in range(1, n_steps + 1):
         fields = step(fields)
-        if n % keep_every == 0 or n == n_steps:
+        last = n == n_steps or (stop is not None and bool(stop(fields)))
+        if n % keep_every == 0 or last:
             times.append(n * dt)
             frame = {name: _array(fields[name]) for name in names}     # copies
             for name in names:
                 kept[name].append(frame[name])
             seen = {name: (min(seen[name][0], lo), max(seen[name][1], hi))
                     for name, (lo, hi) in field_limits(frame).items()}
-            if view and (len(times) % 5 == 0 or n == n_steps):         # redraw about every 5th kept frame
+            if view and (len(times) % 5 == 0 or last):                 # redraw about every 5th kept frame
                 view.update(frame, n * dt, None if rescale_colors else seen)
+        if last:
+            break
     elapsed = perf_counter() - start
 
     frames = {name: np.array(kept[name]) for name in names}
-    return Run(np.array(times), frames, n_steps, elapsed, rescale_colors, style or {}, slice_y)
+    return Run(np.array(times), frames, n, elapsed, rescale_colors, style or {}, slice_y, sides, slice_x, size)

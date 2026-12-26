@@ -929,6 +929,249 @@ def test_unknown_device_or_precision_raises_when_the_stepper_is_made():
         else:
             raise AssertionError(f"expected ValueError for {options}")
 
+# ---- sheets that are not square, and water that is held (a strip standing in water) ----
+
+def exact_diffusion_on(f0, D0, T, sides):
+    """What constant diffusivity D0 makes of the field f0 (Nx, Ny) on a sheet with those sides after time T (exactly)."""
+    parts = []
+    for n, side in zip(f0.shape, sides):
+        lam, V = np.linalg.eig(neumann_S(n).toarray() / side**2)
+        parts.append((lam.real, V.real, np.linalg.inv(V.real)))
+    (lx, Vx, Vxi), (ly, Vy, Vyi) = parts
+    return Vx @ (np.exp(T * D0 * (lx[:, None] + ly[None, :])) * (Vxi @ f0 @ Vyi.T)) @ Vy.T
+
+def front_height(w_line, y, level=0.5):
+    """Where the water along a line falls through the level, between grid points."""
+    j = int(np.nonzero(w_line > level)[0].max())
+    return y[j] + (y[j + 1] - y[j]) * (w_line[j] - level) / (w_line[j] - w_line[j + 1])
+
+def test_cell_areas_of_any_sheet_add_up_to_the_sheet():
+    for N in (9, (5, 9), (12, 4)):
+        areas = paper.cell_areas(N)
+        shape = (N, N) if isinstance(N, int) else N
+        assert tuple(areas.shape) == shape and abs(float(areas.sum()) - 1) < 1e-14
+        assert abs(total_water(np.ones(shape)) - 1) < 1e-14
+        assert np.isclose(float(areas[0, 0]) * 4, float(areas[1, 1])) and np.isclose(float(areas[0, 1]) * 2, float(areas[1, 1]))
+
+def test_a_sheet_that_is_not_square_follows_the_exact_solution():
+    # different numbers of points and different spacings in the two directions
+    N, sides, D0, T = (7, 12), (0.5, 2.0), 0.01, 20.0
+    rng = np.random.default_rng(1)
+    starts = {"uneven": rng.uniform(0, 1, N), "even across x": np.tile(rng.uniform(0, 1, N[1]), (N[0], 1))}
+    for name, w0 in starts.items():
+        exact = exact_diffusion_on(w0, D0, T, sides)
+        for dt in (20.0, 2.0):
+            got = simulate({"w": w0}, make_stepper(N, dt, lambda w: D0 + 0 * w, sides), dt, T).final["w"]
+            err = np.abs(got - exact).max()
+            print(f"    {name}, dt {dt:g}: {err:.1e} from exact")
+            assert err < 1e-11, (name, dt)
+
+def strip_start(N, sides, seed=0):
+    """A wet patch with two dyes in it, nowhere near symmetric, on a sheet of that shape."""
+    x, y = np.linspace(0, sides[0], N[0]), np.linspace(0, sides[1], N[1])
+    X, Y = np.meshgrid(x, y, indexing="ij")
+    w = paper.dome(X, Y, 0.4 * sides[0], 0.3 * sides[1], 0.45 * min(sides), 0.9)
+    return {"w": w, "a": 0.7 * w * (X > 0.4 * sides[0]), "a bound": 0 * w, "b": 0.3 * w, "b bound": 0.1 * w}
+
+STRIP_DYES = {"a": {"D_d": 2e-9, "k_a": 0.05, "k_r": 0.02}, "b": {"D_d": lambda w: 1e-9 * w, "k_a": 0.02, "k_r": 0.05}}
+
+def test_a_square_sheet_given_as_a_pair_is_the_same_run():
+    N, side = 20, 0.03
+    f0 = strip_start((N, N), (side, side))
+    one = simulate(f0, make_stepper(N, 2.0, Diffusivity("LETd"), side, STRIP_DYES, tol=1e-4), 2.0, 20.0).final
+    two = simulate(f0, make_stepper((N, N), 2.0, Diffusivity("LETd"), (side, side), STRIP_DYES, tol=1e-4), 2.0, 20.0).final
+    assert all(np.array_equal(one[name], two[name]) for name in one)
+
+def test_turning_the_sheet_a_quarter_turn_turns_the_run():
+    N, sides = (16, 27), (0.02, 0.045)
+    f0 = strip_start(N, sides)
+    upright = simulate(f0, make_stepper(N, 2.0, Diffusivity("LETd"), sides, STRIP_DYES, tol=1e-4), 2.0, 30.0).final
+    turned = simulate({name: f.T for name, f in f0.items()},
+                      make_stepper(N[::-1], 2.0, Diffusivity("LETd"), sides[::-1], STRIP_DYES, tol=1e-4), 2.0, 30.0).final
+    worst = max(np.abs(upright[name] - turned[name].T).max() for name in f0)
+    print(f"    the two runs differ by {worst:.1e}")
+    assert worst < 1e-12
+    assert np.abs(upright["w"] - f0["w"]).max() > 0.05         # and the run did something
+
+def test_a_sheet_that_is_not_square_keeps_water_and_dyes_and_nothing_goes_negative():
+    N, sides = (16, 27), (0.02, 0.045)
+    f0 = strip_start(N, sides)
+    for limiter in (None, "koren"):
+        f = simulate(f0, make_stepper(N, 2.0, Diffusivity("LETd"), sides, STRIP_DYES, tol=1e-4, limiter=limiter), 2.0, 60.0).final
+        assert all(f[name].min() >= 0 for name in f) and f["w"].max() <= 1
+        drift = {"w": total_water(f["w"]) / total_water(f0["w"]) - 1}
+        for dye in STRIP_DYES:
+            drift[dye] = (total_water(f[dye]) + total_water(f[dye + " bound"])) / (total_water(f0[dye]) + total_water(f0[dye + " bound"])) - 1
+        print(f"    limiter {limiter}: drift " + ", ".join(f"{name} {d:.1e}" for name, d in drift.items()))
+        assert all(abs(d) < 1e-12 for d in drift.values()), drift
+
+def test_water_that_is_even_across_the_sheet_stays_even_and_runs_like_water_that_is_almost_even():
+    # water that is the same all along x is advanced as one line; a speck in one corner makes it take the general way
+    N, sides = (6, 40), (0.005, 0.04)
+    y = np.linspace(0, sides[1], N[1])
+    w0 = np.tile(0.9 * np.exp(-((y - 0.012) / 0.004)**2), (N[0], 1))
+    speck = w0.copy(); speck[0, 12] += 1e-10
+    for D_w in (Diffusivity("LETd"), lambda w: 1e-7 + 0 * w):
+        even = simulate({"w": w0}, make_stepper(N, 2.0, D_w, sides, tol=1e-5), 2.0, 40.0).final["w"]
+        almost = simulate({"w": speck}, make_stepper(N, 2.0, D_w, sides, tol=1e-5), 2.0, 40.0).final["w"]
+        assert np.array_equal(even, np.tile(even[0], (N[0], 1)))                  # still exactly even
+        assert abs(total_water(even) / total_water(w0) - 1) < 1e-13
+        print(f"    even and almost even differ by {np.abs(even - almost).max():.1e}; the water moved by {np.abs(even - w0).max():.2f}")
+        assert np.abs(even - almost).max() < 1e-8 and np.abs(even - w0).max() > 0.01
+
+def strip_in_water(N, sides, depth):
+    x, y = np.linspace(0, sides[0], N[0]), np.linspace(0, sides[1], N[1])
+    X, Y = np.meshgrid(x, y, indexing="ij")
+    bath = Y <= depth + 1e-12
+    return y, Y, bath, np.where(bath, 1.0, 0.0)
+
+def test_held_water_stays_exactly_as_it_is_and_feeds_the_rest_of_the_sheet():
+    N, sides = (5, 41), (0.004, 0.04)
+    y, Y, bath, w0 = strip_in_water(N, sides, 0.005)
+    w0[bath] = 0.8 + 0.2 * np.random.default_rng(2).uniform(size=bath.sum())     # held as the fields give it, not at some fixed value
+    step = make_stepper(N, 1.0, Diffusivity("LETd"), sides, tol=1e-4, held=bath)
+    run = simulate({"w": w0}, step, 1.0, 30.0)
+    W = run.frames["w"]
+    assert all(np.array_equal(frame[bath], w0[bath]) for frame in W)
+    totals = [total_water(frame) for frame in W]
+    assert all(b > a for a, b in zip(totals, totals[1:])) and totals[-1] > 1.5 * totals[0]
+    assert W.min() >= 0 and W.max() <= 1
+    assert step.info["held"] == bath.sum()
+    print(f"    the sheet's water grew {totals[-1] / totals[0]:.2f} times; the held points did not change")
+
+def test_water_climbs_from_held_water_as_the_square_root_of_time():
+    # from held water into a long dry strip, the profile depends only on height / sqrt(time)
+    for D_w, T in ((Diffusivity("power", D0=2e-6, m=2), 100.0), (Diffusivity("LETd"), 60.0)):
+        N, sides = (3, 161), (0.002, 0.08)
+        y, Y, bath, w0 = strip_in_water(N, sides, 0.01)
+        run = simulate({"w": w0}, make_stepper(N, T / 4, D_w, sides, tol=1e-4, held=bath), T / 4, 4 * T, n_frames=16)
+        climbed = [front_height(run.at(t)[0]["w"][1], y) - 0.01 for t in (T, 4 * T)]
+        print(f"    {D_w.label}: climbed {1000 * climbed[0]:.2f} mm by t = {T:g} s and {1000 * climbed[1]:.2f} mm by {4 * T:g} s, ratio {climbed[1] / climbed[0]:.3f}")
+        assert run.final["w"][1, -20:].max() < 1e-9                        # the far end is still dry: the strip is long enough
+        assert climbed[0] > 10 * (y[1] - y[0]) and abs(climbed[1] / climbed[0] - 2) < 0.04
+
+def test_between_two_held_ends_the_water_settles_to_the_steady_profile():
+    # constant D: a straight line between the held values; D = D0 w: w^2 is the straight line
+    N, sides, lo, hi = (3, 33), (0.002, 0.032), 0.2, 1.0
+    y = np.linspace(0, sides[1], N[1])
+    held = np.zeros(N, dtype=bool); held[:, 0] = held[:, -1] = True
+    w0 = np.zeros(N); w0[:, 0], w0[:, -1] = hi, lo
+    line = hi + (lo - hi) * y / sides[1]
+    for name, D_w, steady in (("constant", lambda w: 1e-6 + 0 * w, line), ("D0 w", Diffusivity("power", D0=1e-6, m=1), np.sqrt(hi**2 + (lo**2 - hi**2) * y / sides[1]))):
+        f = simulate({"w": w0}, make_stepper(N, 100.0, D_w, sides, tol=1e-4, held=held), 100.0, 20000.0).final["w"]
+        err = np.abs(f - steady[None, :]).max()
+        print(f"    {name}: {err:.1e} from the steady profile")
+        assert err < (1e-9 if name == "constant" else 2e-4), name
+    # and a sheet that starts on the steady profile stays on it
+    stay = simulate({"w": np.tile(line, (N[0], 1))}, make_stepper(N, 100.0, lambda w: 1e-6 + 0 * w, sides, held=held), 100.0, 1000.0).final["w"]
+    assert np.abs(stay - line[None, :]).max() < 1e-13
+
+def test_dyes_are_kept_and_are_carried_out_of_held_water():
+    N, sides = (9, 41), (0.008, 0.04)
+    y, Y, bath, w0 = strip_in_water(N, sides, 0.005)
+    X = np.linspace(0, sides[0], N[0])[:, None] + 0 * Y
+    spot = np.exp(-((X - 0.003)**2 + (Y - 0.005)**2) / 0.001**2)              # at the top of the held water, off-centre
+    dried = np.exp(-((X - 0.005)**2 + (Y - 0.012)**2) / 0.001**2)             # and one on dry paper above it
+    f0 = {"w": w0, "a": spot, "a bound": 0 * spot, "b": 0 * spot, "b bound": dried}
+    dyes = {"a": {"D_d": 3e-10, "k_a": 0.05, "k_r": 0.2}, "b": {"D_d": 3e-10, "k_a": 0.05, "k_r": 0.2}}
+    f = simulate(f0, make_stepper(N, 1.0, Diffusivity("LETd"), sides, dyes, tol=1e-4, held=bath), 1.0, 60.0).final
+    area = cell_areas(N)
+    for dye, start in (("a", spot), ("b", dried)):
+        amount = f[dye] + f[dye + " bound"]
+        assert amount.min() >= 0 and abs((area * amount).sum() / (area * start).sum() - 1) < 1e-12, dye
+        height = lambda a: (area * a * Y).sum() / (area * a).sum()
+        print(f"    dye {dye}: centre from {1000 * height(start):.1f} mm to {1000 * height(amount):.1f} mm")
+        assert height(amount) > height(start) + 0.002, dye                    # carried upwards with the water
+    left = (area * (f["a"] + f["a bound"]))[bath].sum() / (area * spot)[bath].sum()
+    print(f"    {left:.0%} of the dye that was in the held water is still there")
+    assert left < 0.8                                                         # the water leaving the held points took dye with it
+
+def test_a_strip_runs_the_same_however_many_points_wide_it_is():
+    # nothing varies across the strip, so its width in points must not matter: water, held water and dye
+    sides, Ny = (0.008, 0.04), 41
+    def column(Nx):
+        y, Y, bath, w0 = strip_in_water((Nx, Ny), sides, 0.005)
+        band = np.exp(-((Y - 0.012) / 0.002)**2)
+        dyes = {"a": {"D_d": 3e-10, "k_a": 0.05, "k_r": 0.2}}
+        step = make_stepper((Nx, Ny), 1.0, Diffusivity("LETd"), sides, dyes, tol=1e-4, held=bath)
+        f = simulate({"w": w0, "a": 0 * band, "a bound": band}, step, 1.0, 40.0).final
+        assert all(np.abs(f[name] - f[name][:1]).max() < 1e-13 for name in f)
+        return {name: f[name][0] for name in f}
+    narrow, wide = column(3), column(8)
+    worst = max(np.abs(narrow[name] - wide[name]).max() for name in narrow)
+    print(f"    3 points wide and 8 points wide differ by {worst:.1e}")
+    assert worst < 1e-12 and narrow["a"].max() > 0.05
+
+def test_a_strip_in_water_runs_nearly_the_same_in_single_precision():
+    N, sides = (5, 41), (0.004, 0.04)
+    y, Y, bath, w0 = strip_in_water(N, sides, 0.005)
+    band = np.exp(-((Y - 0.012) / 0.002)**2)
+    dyes = {"a": {"D_d": 3e-10, "k_a": 0.05, "k_r": 0.2}}
+    runs = {}
+    for precision in ("float64", "float32"):
+        step = make_stepper(N, 1.0, Diffusivity("LETd"), sides, dyes, tol=1e-3, held=bath, precision=precision)
+        runs[precision] = simulate({"w": w0, "a": 0 * band, "a bound": band}, step, 1.0, 20.0).final
+    worst = max(np.abs(runs["float64"][name] - runs["float32"][name]).max() for name in runs["float64"])
+    print(f"    single and double precision differ by {worst:.1e}")
+    assert worst < 1e-3 and np.array_equal(runs["float32"]["w"][bath], w0[bath]) and runs["float32"]["w"][2, 12] > 0.5
+
+def test_dried_dye_on_paper_that_is_barely_damp_stays_finite_and_is_kept():
+    # as the water reaches a dried spot, the paper under it passes through the smallest numbers there are; a
+    # concentration (dye / water) there is beyond the largest.  Start in that state, in either precision
+    N, sides = (7, 31), (0.006, 0.03)
+    y, Y, bath, w0 = strip_in_water(N, sides, 0.005)
+    X = np.linspace(0, sides[0], N[0])[:, None] + 0 * Y
+    spot = paper.dome(X, Y, 0.003, 0.009, 0.0025)
+    for precision, barely in (("float64", 1e-310), ("float32", 1e-42)):
+        w = np.where(Y > 0.0065, barely * (Y < 0.012), np.where(bath, 1.0, 0.6))    # wet up to 6 mm, then barely damp, then dry
+        f0 = {"w": w, "a": 0.5 * spot, "a bound": 0.5 * spot}
+        dyes = {"a": {"D_d": paper.pore_diffusivity(4e-10, 0.7), "k_a": 0.05, "k_r": 0.2}}
+        f = simulate(f0, make_stepper(N, 1.0, Diffusivity("LETd"), sides, dyes, tol=1e-3, held=bath, precision=precision), 1.0, 30.0).final
+        amount = f["a"] + f["a bound"]
+        drift = (cell_areas(N) * amount).sum() / (cell_areas(N) * spot).sum() - 1
+        moved = ((cell_areas(N) * amount * Y).sum() / (cell_areas(N) * amount).sum() - 0.009) * 1000
+        print(f"    {precision}: dye drift {drift:.1e}, carried up {moved:.1f} mm")
+        assert all(np.isfinite(a).all() and a.min() >= 0 for a in f.values()), precision
+        assert abs(drift) < (1e-12 if precision == "float64" else 1e-4) and moved > 2, precision
+
+def test_held_must_be_a_grid_of_true_and_false_of_the_fields_shape_and_none_held_changes_nothing():
+    N, sides = (6, 9), (0.006, 0.009)
+    for held, word in ((np.zeros((9, 6), dtype=bool), "shape"), (np.ones(N), "True and False")):
+        try:
+            make_stepper(N, 1.0, Diffusivity("LETd"), sides, held=held)
+        except ValueError as e:
+            assert word in str(e), e
+        else:
+            raise AssertionError(f"expected ValueError for held = {held.dtype} {held.shape}")
+    f0 = strip_start(N, sides)
+    plain = simulate(f0, make_stepper(N, 1.0, Diffusivity("LETd"), sides, STRIP_DYES), 1.0, 5.0).final
+    none_held = simulate(f0, make_stepper(N, 1.0, Diffusivity("LETd"), sides, STRIP_DYES, held=np.zeros(N, dtype=bool)), 1.0, 5.0).final
+    assert all(np.array_equal(plain[name], none_held[name]) for name in plain)
+
+def test_bad_grid_sizes_and_sheets_raise():
+    for N, sheet in (((6, 1), 1.0), (1, 1.0), (6.5, 1.0), ((6, 9), (0.1, 0.0)), (6, -1.0)):
+        try:
+            make_stepper(N, 1.0, Diffusivity("LETd"), sheet)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"expected ValueError for N = {N}, sheet = {sheet}")
+
+def test_report_and_gif_name_describe_a_sheet_that_is_not_square():
+    N, sides = (5, 21), (0.02, 0.1)
+    y, Y, bath, w0 = strip_in_water(N, sides, 0.01)
+    step = make_stepper(N, 1.0, Diffusivity("LETd"), sides, tol=1e-3, held=bath)
+    run = simulate({"w": w0}, step, 1.0, 5.0)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        report(run, Diffusivity("LETd"), sides, 1.0, step)
+    text = out.getvalue()
+    print("    " + text.replace("\n", "\n    "))
+    assert "on a 2x10 cm sheet" in text and "N = 5 x 21" in text and "held at 15 grid points" in text
+    assert "wet area (w > 0.001): 2.50 cm² at t = 0" in text                  # 2 cm wide, and the cells of the three rows in the water
+    assert gif_name("strip", Diffusivity("LETd"), sides, N, 6, 1200, "png") == "strip_LETd_sheet2x10cm_N5x21_dt6_T1200.png"
+    assert gif_name("drop", Diffusivity("LETd"), 0.05, 64, 0.1, 600) == "drop_LETd_sheet5cm_N64_dt0.1_T600.gif"
+
 if __name__ == "__main__":
     tests = [v for k, v in dict(globals()).items() if k.startswith("test_")]
     failed = 0
