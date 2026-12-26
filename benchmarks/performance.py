@@ -1,4 +1,4 @@
-"""Measures the tables of docs/models.md and writes them into it (between its <!-- table --> marks).  A minute or two.
+"""Measures the tables of docs/models.md and writes them into it (between its <!-- table --> marks).  About three minutes.
 
     python benchmarks/performance.py                  # measure, and update docs/models.md
     python benchmarks/performance.py --print          # only print the tables
@@ -27,6 +27,10 @@ EXACT = {                                   # case -> (what it is, the equation'
     "still dyes": ("three dyes in still, evenly wet paper", "D0 w"), "still dye": ("a dye that also binds, in still paper", "D0 w"),
     "dye dome": ("a dye with D_d ~ its concentration", "none")}
 TOL, GRIDS = 1e-4, (65, 129)
+
+
+def percent(share):
+    return f"{100 * share:.2g}%"
 
 
 def table(head, rows):
@@ -106,8 +110,9 @@ def letd_rows():
         for k, (N, run, steps) in enumerate(runs):
             change = "(finest)"
             if k + 1 < len(runs):
-                off = np.abs(run.final[field] - runs[k + 1][1].final[field][::2, ::2])
-                change = f"{off.max() / run.final[field].max():.1%} / {off.mean() / run.final[field].max():.2%}"
+                finer = runs[k + 1][1].frames[field][:, ::2, ::2]                # the same frames, at the points both grids have
+                off, peak = np.abs(run.frames[field] - finer)[1:], finer[1:].max(axis=(1, 2))
+                change = f"{percent((off.max(axis=(1, 2)) / peak).max())} / {percent((off.mean(axis=(1, 2)) / peak).max())}"
             kept = "held" if setup is strip else f"{drift(run, 'w'):.0e}"
             dyes = [n for n in run.frames if n != "w" and not n.endswith(" bound")]
             grid = " x ".join(map(str, run.final["w"].shape))
@@ -137,7 +142,6 @@ def network_rows():
 def main():
     with ProcessPoolExecutor(5, mp_context=get_context("spawn")) as pool:       # orders first: several at once would spoil the timings
         orders = {name: rest for name, *rest in pool.map(found_orders, EXACT)}
-    percent = lambda e: f"{e:.2%}" if e >= 5e-5 else f"{e:.0e}".replace("e-0", "e-")
     rows = []
     for name, (what, D) in EXACT.items():
         off, steps, seconds = against_exact(name)

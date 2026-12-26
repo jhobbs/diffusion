@@ -314,11 +314,12 @@ def frame(what, t=None, file=None, *, only=None, slices=None, size=None, rescale
           style=None, slice_y=None, slice_x=None, sides=None):
     """One state as an image: a run's kept frame nearest t (default: its last), or several runs' next to each other.
     what can also be plain fields {name: array}, at time t (default 0); style, slice_y, slice_x and sides then say how
-    they are drawn, as in simulate (a run has its own).  clims = {name: (lo, hi)} sets the colour scales."""
+    they are drawn, as in simulate (a run has its own), each on its own colour scale unless rescale_colors is False.
+    clims = {name: (lo, hi)} sets the colour scales."""
     if isinstance(what, dict):
         t = 0.0 if t is None else t
         what = SimpleNamespace(times=[t], frames={name: _array(field)[None] for name, field in what.items()}, style=style or {},
-                               slice_y=slice_y, slice_x=slice_x, sides=sides, size=4.0, rescale_colors=False)
+                               slice_y=slice_y, slice_x=slice_x, sides=sides, size=4.0, rescale_colors=True)
     runs = _several(what)
     slices = len(runs) == 1 if slices is None else slices
     each = [next(_drawn(run, [run.times[-1] if t is None else t], only, slices, size, rescale_colors, clims)) for run in runs]

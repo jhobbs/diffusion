@@ -38,5 +38,7 @@ save it if given a file. `frame({"w": w0})` draws fields before there is a run. 
 ## Install
 
 ```
-uv pip install -p .venv/bin/python -e .                # add [notebooks,tests,accelerators] for the extras
+uv venv .venv && uv pip install -p .venv/bin/python -r requirements.txt    # everything, with PyTorch for Intel GPUs
 ```
+
+or `uv pip install -e .` for the package alone (extras: `notebooks`, `tests`, `accelerators`).

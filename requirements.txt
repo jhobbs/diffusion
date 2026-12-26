@@ -1,7 +1,8 @@
-# The project's Python environment (the notebooks, paper.py, the tests, pinn/):
+# The project's Python environment (the diffusion package, the notebooks, the tests, experiments/):
 #     uv venv .venv && uv pip install -p .venv/bin/python -r requirements.txt
-# then start the notebooks with .venv/bin/jupyter lab and run a test with .venv/bin/python tests/test_paper.py
+# then start the notebooks with .venv/bin/jupyter lab and run a test with .venv/bin/python tests/test_solver.py
 --extra-index-url https://download.pytorch.org/whl/xpu
+-e .                 # the diffusion package itself, from this folder
 torch==2.16.0+xpu    # the solver computes with PyTorch; this build also runs on Intel GPUs (device="xpu")
 numpy
 scipy
@@ -10,4 +11,4 @@ pillow
 scikit-image         # tests/screen.py: colour differences as a monitor shows them
 ipykernel
 jupyterlab
-openvino             # pinn/ only: the network on the GPU or NPU
+openvino             # the drop network only: running it on the GPU or NPU

@@ -56,6 +56,24 @@ def test_frame_draws_plain_fields_before_there_is_a_run():
     assert tall.size[1] == 500 and tall.size[0] < 400                                       # a strip is drawn as a strip
 
 
+def test_plain_fields_are_drawn_on_their_own_scale_unless_given_one():
+    x, h, X, Y = make_grid(16)
+    style = {"dyes": {"mix": {"cyan": ["c"]}}}
+    faint = lambda **how: np.asarray(frame({"c": 0.25 + 0 * X}, size=2, style=style, slices=False, **how))[100, 100].tolist()
+    assert faint() == [0, 255, 255]                                                         # the most there is: full strength
+    assert faint(rescale_colors=False) == faint(clims={"c": (0.0, 1.0)}) == [191, 255, 255]     # a quarter of it
+
+
+def test_frame_is_what_panels_draws():
+    run = a_run()                                                                           # drawn here by hand, without frame's own code
+    state = lambda k: {name: frames[k] for name, frames in run.frames.items()}
+    panels = Panels(state(0), 0.0, run.clims, run.style, None, ["dyes"], 2)
+    panels.fig.canvas.draw(); panels.fig.canvas.draw(); panels.fig.set_layout_engine("none")
+    panels.show(state(3), 3.0, run.clims); panels.fig.canvas.draw()
+    assert np.array_equal(np.asarray(panels.fig.canvas.buffer_rgba())[..., :3], frame(run, 3.0, **HOW))
+    plt.close(panels.fig)
+
+
 def test_colours_are_the_whole_runs_unless_asked_otherwise():
     x, h, X, Y = make_grid(16)
     run = simulate({"w": X}, lambda f: {"w": 0.5 * f["w"]}, 1.0, 3.0, style={"w": {"cmap": "gray"}})

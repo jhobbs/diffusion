@@ -253,7 +253,7 @@ def main():
     say(f"done in {time.time() - t0:.0f} s.  frames t >= 6 s: max error {e[8:, 0].max():.2e}, mean error {e[8:, 1].mean():.2e}; "
         f"all reference times: max {e[:, 0].max():.2e}")
     torch.save({"state": model.state_dict(), "args": vars(a), "tau_c": tau_c}, os.path.join(out, "model.pt"))
-    model.export(os.path.join(out, "water_drop_pinn.npz"))                # what infer.py reads
+    model.export(os.path.join(out, "water_drop_pinn.npz"))                # to use it: copy it to diffusion/networks/water_drop.npz
 
 
 if __name__ == "__main__":

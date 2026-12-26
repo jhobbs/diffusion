@@ -1,4 +1,4 @@
-"""The trained water-drop PINN, for use: w(x, y, t) anywhere on the sheet at any time, with numpy and scipy alone.
+"""The trained water-drop PINN, for use: w(x, y, t) anywhere on the sheet at any time, computed with numpy and scipy.
 
     from diffusion.networks import WaterDropPINN
     net = WaterDropPINN()
@@ -9,7 +9,7 @@
 There is no time stepping: every time is as cheap as any other, and any grid can be asked for.
 The formulas are those of experiments/pinn/model.py (WaterPINN.forward), whose export writes the weights.
 
-On a GPU or NPU, through OpenVINO (pip install openvino; no PyTorch needed):
+On a GPU or NPU, through OpenVINO (pip install openvino):
 
     run = net.openvino("GPU", n_points)      # "CPU", "GPU" or "NPU"; compiled for exactly n_points points
     w = run(points)                          # points: (n_points, 3) float32 of x, y, t  ->  (n_points,)
