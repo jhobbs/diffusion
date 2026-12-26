@@ -47,6 +47,14 @@ def test_the_residual_is_zero_for_an_exact_jump_and_known_for_a_slow_one():
     assert torch.allclose(scaled, (tau + h**2)[:, None, None] * 0.1 * RATE * (w - 0.5), rtol=1e-9, atol=1e-12)
 
 
+def test_a_small_step_in_time_gives_nearly_the_same_residual_as_the_exact_derivative():
+    tau = torch.tensor([0.0, 0.003, 0.05], dtype=torch.float64)
+    w, scaled = physics.residual(fading(0.9), START, tau)
+    near_w, near = physics.residual(fading(0.9), START, tau, step=5e-4)
+    assert (near - scaled).abs().max() < 1e-3 * scaled.abs().max() and (near_w - w).abs().max() < 1e-6
+    assert physics.residual(fading(1.0), START, tau, step=5e-4)[1].abs().max() < 1e-3 * scaled.abs().max()
+
+
 def test_the_bound_is_above_the_true_error_and_not_far_above():
     tau = torch.tensor([0.005, 0.02, 0.05], dtype=torch.float64)
     error = physics.rms(fading(0.9)(START, tau) - fading(1.0)(START, tau))

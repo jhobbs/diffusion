@@ -71,11 +71,22 @@ def rms(v):
     return torch.sqrt((_areas(v.shape[-1], v.dtype, v.device) * v**2).sum(dim=(-2, -1)))
 
 
-def residual(jump, w0, tau):
+def residual(jump, w0, tau, step=None):
     """(w, scaled) for a jump, any differentiable function (w0, tau) -> w:  its answer, and how far that is from obeying
-    the equation, scaled = (tau + h^2) (dw/dtau - laplacian(w)).  The derivative is taken in the same pass."""
-    w, rate = torch.func.jvp(lambda t: jump(w0, t), (tau,), (torch.ones_like(tau),))
-    return w, (tau + spacing2(w.shape[-1]))[:, None, None] * (rate - laplacian(w))
+    the equation, scaled = (tau + h^2) (dw/dtau - laplacian(w)).
+
+    Without `step` the derivative is exact, carried forward through the jump in the same pass.  With it (a small share
+    of the log scale of time, say 5e-4) the derivative is the difference between the answers that far after and before,
+    and w their mean: nearly the same number, at about half the cost when gradients are wanted (for training)."""
+    N = w0.shape[-1]
+    scale = (tau + spacing2(N))[:, None, None]
+    if step is None:
+        w, rate = torch.func.jvp(lambda t: jump(w0, t), (tau,), (torch.ones_like(tau),))
+        return w, scale * (rate - laplacian(w))
+    s = place(tau, N)
+    after, before = jump(torch.cat([w0, w0]), torch.cat([time_at(s + step, N), time_at(s - step, N)])).chunk(2)
+    w = (after + before) / 2
+    return w, (after - before) / (2 * step * _span(N)) - scale * laplacian(w)      # (tau + h^2) d/dtau = d/ds / span
 
 
 def bound(jump, w0, tau, steps=16):

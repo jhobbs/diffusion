@@ -3,7 +3,8 @@
     .venv/bin/python experiments/equation_jump/train.py NAME [--hours h] [--steps n] [--width 24] [--init weights.pt] ...
 
 Every step draws fresh random starting fields and random times, and lowers how far the network's answers are from
-obeying dw/dtau = laplacian(w) there (physics.residual).  No answer is ever shown to it: no solver is run, and no exact
+obeying dw/dtau = laplacian(w) there (physics.residual).  In training the rate of change is taken between two answers a
+small step in time apart, which costs about half of the exact derivative; the validation number uses the exact one.  No answer is ever shown to it: no solver is run, and no exact
 solution is used.  Writes experiments/equation_jump/runs/NAME/log.txt, best.pt (lowest validation number so far) and
 last.pt.  The validation number is the same residual on fields and times that are never trained on."""
 import argparse
@@ -23,6 +24,7 @@ from equation_jump.model import EquationJump
 
 WARM_UP = 1000                                        # steps
 VALIDATE_EVERY = 500
+TIME_STEP = 5e-4                                      # of the log scale of time: the rate of change in training is a difference this far each way
 VALIDATION_SEEDS = range(900000, 900032)
 VALIDATION_PLACES = (0.125, 0.375, 0.625, 0.875)      # on the log scale of time (physics.place)
 
@@ -97,7 +99,7 @@ def train(name, hours=None, steps=None, width=24, batch=16, lr=3e-4, N=129, devi
             group["lr"] = lr * warm * (0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * done)))
         w0 = next(batches).to(device, weights[0].dtype)
         tau = physics.time_at(torch.rand(batch, device=device, dtype=w0.dtype), N)
-        loss = (physics.residual(op.raw, w0, tau)[1]**2).mean()
+        loss = (physics.residual(op.raw, w0, tau, step=TIME_STEP)[1]**2).mean()
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(weights, 1.0)
