@@ -33,6 +33,15 @@ def test_cosine_fades_by_constant_diffusion_and_meets_the_edges_level():
     assert np.allclose(f(0.0), 0.5 + 0.3 * np.cos(np.pi * X) * np.cos(2 * np.pi * Y))
 
 
+def test_cosines_is_the_sum_of_its_patterns_and_solves_the_equation():
+    amplitudes = {(1, 0): 0.2, (2, 3): -0.1, (0, 4): 0.05}
+    f = lambda t: exact.cosines(X, Y, t, D=0.01, amplitudes=amplitudes, mean=0.4)
+    parts = sum(exact.cosine(X, Y, T, 0.01, m, 0.0, a) for m, a in amplitudes.items())
+    assert np.allclose(f(T), 0.4 + parts, rtol=0, atol=1e-15)
+    assert np.abs(rate(f) - 0.01 * laplacian(f(T))).max() < 1e-3 * np.abs(rate(f)).max()
+    assert isinstance(exact.cosines(torch.as_tensor(X), torch.as_tensor(Y), T, 0.01, amplitudes), torch.Tensor)
+
+
 def test_barenblatt_spreads_by_power_law_diffusion_into_dry_paper_and_keeps_its_water():
     A = cell_areas(N).numpy()
     for p in (1, 2):                                         # div(D0 w^p grad w) = D0 / (p + 1) laplacian(w^(p + 1))

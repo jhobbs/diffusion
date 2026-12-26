@@ -2,6 +2,7 @@
 
     w = exact.gaussian(X, Y, t, D=0.01)              constant D, a spot that stays clear of the edges
     w = exact.cosine(X, Y, t, D=0.01)                constant D, with no-flux edges
+    w = exact.cosines(X, Y, t, D=0.01, amplitudes={(1, 0): 0.2, (2, 3): -0.1})    the same, a sum of such patterns
     w = exact.barenblatt(X, Y, t, p=1, D0=0.01)      D = D0 w^p, spreading into dry paper, clear of the edges
 
 Each takes the grid (X, Y, arrays or tensors) and a time t since a start the other arguments describe (t = 0 gives that
@@ -35,6 +36,12 @@ def cosine(X, Y, t, D, modes=(1, 2), mean=0.5, amplitude=0.3):
     and up the sheet, which keeps its shape and fades."""
     k, l = modes
     return mean + amplitude * math.exp(-D * math.pi**2 * (k**2 + l**2) * t) * _cos(k * math.pi * X) * _cos(l * math.pi * Y)
+
+
+def cosines(X, Y, t, D, amplitudes, mean=0.5):
+    """w_t = D laplacian(w) on the unit square with no-flux edges: a sum of cosine patterns, amplitudes = {(k, l): a},
+    each fading at its own rate (the equation is linear, so their sum is a solution too)."""
+    return mean + sum(cosine(X, Y, t, D, modes, 0.0, a) for modes, a in amplitudes.items())
 
 
 def barenblatt(X, Y, t, p, D0, at=(0.5, 0.5), radius=0.2, peak=1.0):
