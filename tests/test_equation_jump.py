@@ -6,7 +6,7 @@ import math, os, sys, tempfile
 import torch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "experiments"))
 from diffusion import cell_areas, make_grid, make_stepper
-from equation_jump import model, physics
+from equation_jump import fields, model, physics, train
 
 N = 33
 x, h, X, Y = make_grid(N)
@@ -114,6 +114,26 @@ def test_its_own_bound_and_the_time_for_a_real_sheet():
     b = fresh().bound(FIELDS, torch.full((4,), 0.01, dtype=torch.float64))
     assert b.shape == (4,) and torch.isfinite(b).all() and (b > 0).all()
     assert abs(model.tau_of(D=1e-7, t=600.0, sheet=0.05) - 0.024) < 1e-15
+
+
+# --- starting fields and training -------------------------------------------------------------------------------------
+
+def test_starting_fields_are_valid_and_reproducible_on_any_grid():
+    kinds = set()
+    for seed in range(40):
+        w, kind = fields.random_field(seed, N); kinds.add(kind)
+        assert w.shape == (N, N) and w.dtype == torch.float64 and 0 <= float(w.min()) and float(w.max()) <= 1
+        assert float(water(w[None])) > 0.002 and torch.equal(w, fields.random_field(seed, N)[0])
+    assert kinds == {"drops", "shapes", "noise"} and fields.random_field(0, 129)[0].shape == (129, 129)
+
+
+def test_a_short_training_run_lowers_the_residual_and_keeps_its_best_weights():
+    out = tempfile.mkdtemp()
+    r = train.train("tiny", steps=60, width=8, batch=8, N=N, device="cpu", out_dir=out)
+    assert math.isfinite(r["last_loss"]) and r["last_loss"] < r["first_loss"]
+    op = model.EquationJump.load(r["best_path"])
+    assert op.N == N and abs(train.validation(op) / r["best_val"] - 1) < 1e-4
+    assert os.path.exists(os.path.join(out, "tiny", "log.txt"))
 
 
 if __name__ == "__main__":
