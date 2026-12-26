@@ -1,0 +1,5 @@
+data/
+runs/
+fitted/
+__pycache__/
+jump_net.pt
