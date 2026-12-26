@@ -2,6 +2,31 @@
 
 Water and dyes spreading in paper: a solver, a physics-informed network, exact solutions to check them with, and pictures.
 
+<p align="center">
+  <img src="docs/images/three_dyes.webp" width="400" alt="Animation: cyan, magenta and yellow drops spread through paper and meet along three seams">
+  <img src="docs/images/mixed_drop.webp" width="400" alt="Animation: a drop of black ink comes apart into a pink centre and a green ring">
+</p>
+
+**Left:** three drops, each with its own dye, on a 5 cm sheet of filter paper, over 450 s. The line is the edge of the wet paper.
+**Right:** one drop of black ink over 600 s. Its blue, yellow and red dyes bind to the fibres differently, so the water pulls them apart.
+
+<p align="center">
+  <img src="docs/images/paper_strip.webp" width="560" alt="Animation: water climbs a paper strip and draws a black spot apart into red, yellow and blue bands">
+</p>
+
+**Paper chromatography:** a spot of the same ink on a 2 x 10 cm strip standing in water, over 21 minutes, with each dye's amount up the strip beside it.
+
+<p align="center">
+  <img src="docs/images/cross_diffusion.png" width="820" alt="Four rows of pictures: no cross-diffusion; magenta and yellow repel; cyan is drawn to yellow; water is drawn to magenta">
+</p>
+
+**Species that push and pull each other:** the three drops with cross-diffusion. Times are in seconds. The strengths are chosen to show the effect, not measured.
+
+The water's spreading is fitted to real paper (Whatman No. 1); the dyes' properties are estimates. The notebooks `three dyes`, `mixed drop`, `paper strip` and
+`dye effects` make these.
+
+## Using it
+
 ```python
 from diffusion import Diffusivity, dome, frame, make_grid, make_stepper, movie, panel, report, simulate
 

@@ -9,3 +9,4 @@ __pycache__/
 dye_effects_*.png
 *.egg-info/
 build/
+!docs/images/*
