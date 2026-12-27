@@ -49,6 +49,13 @@ movie(run, "drop.png")                                 # .png .webp .mp4 .mkv: e
 Each takes one run or several, and `only`, `slices`, `size` and `rescale_colors`. `frame` and `panel` return an image, which a notebook shows, and
 save it if given a file. `frame({"w": w0})` draws fields before there is a run. How a field looks is its `style`: see `help(diffusion.Panels)`.
 
+## Networks trained on the equation
+
+Two physics-informed networks (PINNs). Both learn from the equation alone: no solver output, no measured data.
+
+- **The drop network** (`diffusion.networks.WaterDropPINN`) knows one particular drop, with LETd diffusivity, at any point and time.
+- **The equation jump** (`experiments/equation_jump/`) takes *any* starting field on a 129 x 129 grid and gives the field a time later in one evaluation, for constant D only. Checked against exact solutions, its worst largest error is 0.43% of the peak and its worst average 0.083% on the 75 scored cases (0.37% and 0.131% on 180 further ones). The solver is more accurate still; the network takes 12 ms on a laptop GPU where the solver takes 27 ms on the processor. Its weights are not in the repository: `train.py` makes them in about an hour. Details: [RESULTS.md](experiments/equation_jump/RESULTS.md).
+
 ## Where things are
 
 | | |
