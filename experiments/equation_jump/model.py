@@ -1,16 +1,20 @@
-"""The equation jump's network: a U-Net that is told the time and gives a field, which is blended with the start.
+"""The equation jump's network: a U-Net that is told the time, is linear in the starting field, and whose answer is
+blended with the start.
 
-FieldNet is the bare network; EquationJump is what one uses: jump(w0, tau) takes any field on its grid (array or tensor,
+LinearNet is the bare network; EquationJump is what one uses: jump(w0, tau) takes any field on its grid (array or tensor,
 one or a batch) and gives the field a time tau = D t / side^2 later, for any tau from 0 to 0.05, in one evaluation.
 
-The answer is  (1 - g) w0 + g (the network's field, shifted to hold the start's water),  g = tau / (tau + h^2).
-So two things hold whatever the network has learned:
-  the start    g = 0 at tau = 0: the answer is w0 exactly, and close to it while tau is well below h^2;
-  the water    both parts of the blend hold the start's water, so the sheet's water is kept to rounding, and none
-               has crossed the walls.
-Soon after h^2 the network's field is the answer itself, which is smooth and of order 1 at every time: an easy thing
-to give.  (Giving the water moved across each face, as first designed, keeps water point by point, but at long times
-needs large amounts that depend on the whole sheet; in a short trial it learned far more slowly.)"""
+The answer is  mean + (1 - g) d + g (net(d) less its mean),  d = w0 - mean,  g = tau / (tau + h^2).
+For constant D the equation is linear and knows no direction, and the network is built the same way.  These hold
+whatever it has learned:
+  the start       g = 0 at tau = 0: the answer is w0 exactly;
+  the water       the mean level, which is the sheet's water, is kept to rounding;
+  linearity       twice the pattern gives twice the answer, a raised level raises the answer by as much, a sum of
+                  starts gives the sum of their answers, and an evenly wet sheet stays as it is;
+  the walls       beyond a wall every layer sees the ghost points of a no-flux wall, and its weights are the same
+                  under the square's flips and turns, so nothing ever crosses a wall.
+What is learned is how patterns fade, and only from the equation.  (Linearity holds for constant D alone: a
+diffusivity that depends on w needs another network.)"""
 import math
 import os
 
@@ -20,12 +24,32 @@ import torch.nn.functional as F
 
 from . import physics
 
-GHOSTS = 16                                           # ghost points beyond each edge, set once, on the input
+LEVELS = 5                                            # of the grid: 129, 65, 33, 17 and 9 points per side
 TIME_WIDTH = 128
 
 
-def _conv(a, b, stride=1):
-    return nn.Conv2d(a, b, 3, stride=stride, padding=1)
+class _Conv(nn.Module):
+    """A convolution without a constant term, whose weights are the same under the square's flips and turns.  Beyond the
+    walls it sees ghost points: each has the value of the point as far inside the wall as it is outside."""
+
+    def __init__(self, a, b, stride=1, size=3):
+        super().__init__()
+        self.stride, self.reach = stride, size // 2
+        self.weight = nn.Parameter(torch.randn(b, a, size, size) / math.sqrt(a * size**2))
+
+    def forward(self, x):
+        k = self.weight
+        k = (k + k.flip(2)) / 2
+        k = (k + k.flip(3)) / 2
+        k = (k + k.transpose(2, 3)) / 2
+        return F.conv2d(F.pad(x, (self.reach,) * 4, mode="reflect"), k, stride=self.stride)
+
+
+def _gains(channels, start=0.0):
+    """The time's say in the network: a factor for every channel, `start` at all times before training."""
+    layer = nn.Linear(TIME_WIDTH, channels)
+    nn.init.zeros_(layer.weight); nn.init.constant_(layer.bias, start)
+    return layer
 
 
 class _TimeFeatures(nn.Module):
@@ -42,68 +66,50 @@ class _TimeFeatures(nn.Module):
 
 
 class _Block(nn.Module):
-    """Two convolutions; the time sets a scale and a shift of every channel between them."""
+    """x + two convolutions of x; the time sets a factor for every channel, of x and between the convolutions."""
 
-    def __init__(self, a, b):
+    def __init__(self, channels, size=3):
         super().__init__()
-        self.conv1, self.norm1 = _conv(a, b), nn.GroupNorm(8, b)
-        self.conv2, self.norm2 = _conv(b, b), nn.GroupNorm(8, b)
-        self.time = nn.Linear(TIME_WIDTH, 2 * b)
+        self.conv1, self.conv2 = _Conv(channels, channels, size=size), _Conv(channels, channels, size=size)
+        self.conv2.weight.data *= 0.3
+        self.time = _gains(2 * channels)
 
     def forward(self, x, t):
-        scale, shift = self.time(t)[:, :, None, None].chunk(2, dim=1)
-        x = F.silu(self.norm1(self.conv1(x)) * (1 + scale) + shift)
-        return F.silu(self.norm2(self.conv2(x)))
+        between, through = self.time(t)[:, :, None, None].chunk(2, dim=1)
+        return x * (1 + through) + self.conv2((1 + between) * self.conv1(x))
 
 
-class _Attention(nn.Module):
-    """Every point of the coarsest level looks at every other (four heads)."""
+class LinearNet(nn.Module):
+    """forward(d (B, N, N), s (B,)) -> a field (B, N, N), linear in d, for EquationJump.raw to blend with the start.
+    There is no activation on the field anywhere: only the time goes through a nonlinear network, which sets the
+    channels' factors.  Each level has 2n - 1 -> n points per side, so the levels' points and walls coincide."""
 
-    def __init__(self, channels, heads=4):
-        super().__init__()
-        self.heads, self.norm = heads, nn.GroupNorm(8, channels)
-        self.ask, self.out = nn.Conv2d(channels, 3 * channels, 1), nn.Conv2d(channels, channels, 1)
-
-    def forward(self, x):
-        B, C, H, W = x.shape
-        q, k, v = self.ask(self.norm(x)).reshape(B, 3, self.heads, C // self.heads, H * W).transpose(-1, -2).unbind(1)
-        seen = (q @ k.transpose(-1, -2) / math.sqrt(C // self.heads)).softmax(dim=-1) @ v
-        return x + self.out(seen.transpose(-1, -2).reshape(B, C, H, W))
-
-
-class FieldNet(nn.Module):
-    """forward(w0 (B, N, N), s (B,)) -> a field (B, N, N), for EquationJump.raw to blend with the start.
-
-    The field is continued once beyond the walls by GHOSTS ghost points, each given the value of the point as far
-    inside the wall as it is outside (so there is no slope at a no-flux wall, and nothing flows across it); the network
-    works on that larger field, and the sheet is cut out at the end.
-    Each level has 2n - 1 -> n points per side, so the levels' points coincide: N - 1 must be a multiple of 16."""
-
-    def __init__(self, width=24):
+    def __init__(self, width=16):
         super().__init__()
         self.width = width
-        c = [width * k for k in (1, 2, 4, 6, 8)]
         self.time = _TimeFeatures()
-        self.down = nn.ModuleList([_Block(1, c[0])] + [_Block(b, b) for b in c[1:]])
-        self.shrink = nn.ModuleList([_conv(a, b, stride=2) for a, b in zip(c, c[1:])])
-        self.look = _Attention(c[-1])
-        self.grow = nn.ModuleList([_conv(b, a) for a, b in zip(c, c[1:])])
-        self.up = nn.ModuleList([_Block(2 * a, a) for a in c[:-1]])
-        self.last = _conv(c[0], 1)
-        nn.init.normal_(self.last.weight, std=0.01); nn.init.zeros_(self.last.bias)
+        self.first = _Conv(1, width)
+        self.down = nn.ModuleList([_Block(width) for _ in range(LEVELS)])
+        self.shrink = nn.ModuleList([_Conv(width, width, stride=2) for _ in range(LEVELS - 1)])
+        self.deep = _Block(width, size=5)
+        self.up = nn.ModuleList([_Block(width) for _ in range(LEVELS - 1)])
+        self.join = nn.ModuleList([_gains(2 * width, 0.5) for _ in range(LEVELS - 1)])
+        self.out, self.last = _gains(width, 1.0), _Conv(width, 1)
+        self.last.weight.data *= 0.1                  # an untrained network's field is small: at long times, a level sheet
 
-    def forward(self, w0, s):
+    def forward(self, d, s):
         t = self.time(s)
-        x = self.down[0](F.pad(w0[:, None], (GHOSTS,) * 4, mode="reflect"), t)
+        x = self.down[0](self.first(d[:, None]), t)
         kept = [x]
         for shrink, block in zip(self.shrink, self.down[1:]):
             x = block(shrink(x), t)
             kept.append(x)
-        x = self.look(x)
-        for k in reversed(range(len(self.up))):
-            x = self.grow[k](F.interpolate(x, size=kept[k].shape[-2:], mode="bilinear", align_corners=True))
-            x = self.up[k](torch.cat([x, kept[k]], dim=1), t)
-        return self.last(x)[:, 0, GHOSTS:-GHOSTS, GHOSTS:-GHOSTS]
+        x = self.deep(x, t)
+        for k in reversed(range(LEVELS - 1)):
+            below, here = self.join[k](t)[:, :, None, None].chunk(2, dim=1)
+            x = below * F.interpolate(x, size=kept[k].shape[-2:], mode="bilinear", align_corners=True) + here * kept[k]
+            x = self.up[k](x, t)
+        return self.last(x * self.out(t)[:, :, None, None])[:, 0]
 
 
 def tau_of(D, t, sheet=1.0):
@@ -120,11 +126,11 @@ class EquationJump:
     @classmethod
     def fresh(cls, width, N, seed=0):
         """An untrained network for the grid of N x N points."""
-        if N < 17 or (N - 1) % 16:
-            raise ValueError(f"the network halves its grid four times: N - 1 must be a multiple of 16 (17, 33, 65, 129, ...), not N = {N}")
+        if N < 33 or (N - 1) % 16:
+            raise ValueError(f"the network halves its grid four times: N - 1 must be a multiple of 16 (33, 65, 129, ...), not N = {N}")
         with torch.random.fork_rng(devices=[]):       # the caller's random numbers are left as they were
             torch.manual_seed(seed)
-            net = FieldNet(width)
+            net = LinearNet(width)
         return cls(net.eval(), N)
 
     @property
@@ -139,9 +145,12 @@ class EquationJump:
         """The answer for fields (B, N, N) and times (B,) that are already right: in the network's precision, on its
         device.  For training: nothing is checked, and gradients flow, through tau too."""
         n = w0.shape[-1]
-        field = self.net(w0, physics.place(tau, n))
+        mean = physics.mean(w0)
+        d = w0 - mean
+        field = self.net(d, physics.place(tau, n))
         gate = (tau / (tau + physics.spacing2(n)))[:, None, None]      # 0 at tau = 0, and linear in tau below h^2
-        return w0 + gate * (field - physics.mean(field) + physics.mean(w0) - w0)
+        change = gate * (field - physics.mean(field) - d)
+        return w0 + change
 
     def _checked(self, w0, tau):
         """(fields (B, N, N), times (B,), was it a single field), on the network's device and in its precision."""

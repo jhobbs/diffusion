@@ -1,11 +1,69 @@
-# Equation jump, constant D: results of the first run (2026-12-26)
+# Equation jump, constant D: results (2026-12-26)
+
+**Second design: both targets are met on the 75 scored cases.** The largest error is 0.43% of the peak (target 1%) and
+the worst average 0.083% (target 0.1%); the error bound holds. On 180 further exact cases that played no part in
+choosing the design, the largest error is 0.37%, but the worst average is 0.131%, a little over its target.
+
+| Worst case, largest / average error | First design | Second design | Solver |
+|---|---|---|---|
+| Gaussian drops, clear of the walls | 0.88% / 0.25% | 0.43% / 0.083% | 0.43% / 0.006% |
+| Cosine patterns | 7.2% / 3.3% | 0.13% / 0.082% | 0.018% / 0.008% |
+| Sums of cosine patterns | 10.6% / 3.5% | 0.12% / 0.063% | 0.042% / 0.011% |
+| An evenly wet sheet (0.7) | 1.2% / 0.20% | 0 / 0 | 0 / 0 |
+| Weights | 1,558,577 | 144,368 | |
+| Training | 2.65 hours | 1 hour (12,531 steps) | |
+
+It is still trained on the equation alone: no solver output, no exact solution.
+
+## What changed
+
+- **The network is linear in the starting field**, as the equation is when D is constant, and its weights are the same
+  under the square's flips and turns. Only the time goes through a nonlinear network. A raised level, a stronger
+  pattern or a sum of starts is then right without being learned, and the walls are exact.
+- **The loss counts each field's residual as a share of how far that field is from level**, so that small patterns and
+  long times count as much as fresh drops.
+
+This is for constant D only. With a diffusivity that depends on w (`D0 w^p`, LETd) the equation is not linear, and
+this network cannot represent it.
+
+## How it was found
+
+Same training loop, 4 minutes each, 65 x 65 grid (where the solver itself scores 1.75% / 0.04%):
+
+| Variant | Largest | Average |
+|---|---|---|
+| First design | 16.9% | 9.6% |
+| First design, half the training fields on wet backgrounds | 26.2% | 14.7% |
+| First design, level and size taken out and put back | 55.8% | 14.7% |
+| Both of these | 67.2% | 17.1% |
+| Linear network | 1.66% | 0.14% |
+
+So the wet-sheet error below came from the network's build; wetter training fields did not help in a run this short.
+Linear network, 10 minutes each, 129 x 129 grid: 2.78% / 0.42% with the plain loss, 0.95% / 0.27% with the relative
+loss, 8.7% / 1.7% with three times the learning rate. The plain loss for 30 minutes gave 0.69% / 0.114%.
+
+## How far to trust it
+
+- The design was chosen by its scores on the 75 cases, which is why the 180 others were drawn afterwards (60 of each
+  family, random places, widths, patterns and times). Worst largest / average: Gaussians 0.37% / 0.048%, sums
+  0.20% / 0.116%, single patterns (up to 12 half waves) 0.27% / 0.131%. The solver's worst are 0.40% and 0.058%.
+- It is one training run with one seed.
+- The bound held in every case of both sets, with 1e-6 allowed for single-precision rounding (needed for the evenly wet
+  sheets, whose bound is zero). It can be hundreds of times the true error.
+- One jump takes 12 ms on the GPU; the solver takes 27 ms on the processor. The solver remains more accurate.
+
+---
+
+# The first design
+
+What follows describes the first design, whose code and scores are in commit `2951c99`.
 
 **Verdict: the targets are not met.** In the worst scored case the largest error is 10.6% of the peak (target 1%)
 and the average error is 3.5% (target 0.1%). The error bound held in all 75 cases. Drops on dry paper do best: 0.88%
 largest, which is inside its target, and 0.25% average, which is 2.5 times its target. They are scored only up to
 `tau = 0.005`, and their error rises with time. Patterns that wet the whole sheet are far off.
 
-Every number here was measured; the per-case rows are in `results.json`.
+Every number here was measured; the per-case rows are in that commit's `results.json`.
 
 ## What was trained
 

@@ -94,6 +94,19 @@ def test_an_untrained_network_already_levels_the_sheet_at_long_times():
     assert (out - level).abs().max() < 0.5 * (FIELDS - level).abs().max()
 
 
+def test_the_answer_is_linear_in_the_start_and_an_even_sheet_stays_as_it_is():
+    op, (a, b) = fresh(), (FIELDS[:1], FIELDS[1:2])
+    assert (op(0.3 * a - 2 * b + 0.7, 0.01) - (0.3 * op(a, 0.01) - 2 * op(b, 0.01) + 0.7)).abs().max() < 1e-12
+    for tau in (0.0005, 0.05):
+        assert (op(torch.full((N, N), 0.7, dtype=torch.float64), tau) - 0.7).abs().max() < 1e-14
+
+
+def test_turning_or_flipping_the_sheet_turns_or_flips_the_answer():
+    op = fresh()
+    for change in (lambda w: w.flip(1), lambda w: w.flip(2), lambda w: w.transpose(1, 2)):
+        assert (op(change(FIELDS), 0.01) - change(op(FIELDS, 0.01))).abs().max() < 1e-12
+
+
 def test_one_field_or_many_and_one_time_or_one_each():
     op = fresh()
     many = op(FIELDS, 0.01)
@@ -113,7 +126,7 @@ def test_what_it_was_not_made_for_is_refused():
             continue
         raise AssertionError(f"not refused: field {tuple(w.shape)}, tau {tau}")
     try:
-        model.EquationJump.fresh(width=8, N=30)
+        model.EquationJump.fresh(width=8, N=17)
     except ValueError:
         pass
     else:
@@ -185,7 +198,7 @@ def test_a_jump_that_does_nothing_fails_and_a_bound_that_is_too_small_is_caught(
 
 def test_a_long_run_does_not_use_more_and_more_memory():
     out = tempfile.mkdtemp()
-    run = lambda name, steps: train.train(name, steps=steps, width=8, batch=2, N=17, device="cpu", out_dir=out)
+    run = lambda name, steps: train.train(name, steps=steps, width=8, batch=2, N=33, device="cpu", out_dir=out)
     used = lambda: resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024       # the most held so far, in MB (Linux)
     run("short", 20)
     before = used()
@@ -199,6 +212,8 @@ def test_a_bound_that_is_a_few_percent_too_small_is_caught():
     assert score.verdict(row(1.0, 1.0), exact_grid)["bound_holds"] is True
     assert score.verdict(row(1.01, 1.0), exact_grid)["bound_holds"] is True          # (the bound is sampled in time)
     assert score.verdict(row(1.05, 1.0), exact_grid)["bound_holds"] is False
+    assert score.verdict(row(1e-8, 0.0), exact_grid)["bound_holds"] is True          # (rounding, in single precision)
+    assert score.verdict(row(1e-5, 0.0), exact_grid)["bound_holds"] is False
 
 
 if __name__ == "__main__":

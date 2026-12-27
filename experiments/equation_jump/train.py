@@ -1,6 +1,6 @@
 """Training the equation jump: from the equation alone.
 
-    .venv/bin/python experiments/equation_jump/train.py NAME [--hours h] [--steps n] [--width 24] [--init weights.pt] ...
+    .venv/bin/python experiments/equation_jump/train.py NAME [--hours h] [--steps n] [--width 16] [--init weights.pt] ...
 
 Every step draws fresh random starting fields and random times, and lowers how far the network's answers are from
 obeying dw/dtau = laplacian(w) there (physics.residual).  In training the rate of change is taken between two answers a
@@ -25,7 +25,7 @@ from equation_jump.model import EquationJump
 WARM_UP = 1000                                        # steps
 VALIDATE_EVERY = 500
 TIME_STEP = 5e-4                                      # of the log scale of time: the rate of change in training is a difference this far each way
-VALIDATION_SEEDS = range(900000, 900032)
+VALIDATION_SEEDS = range(900000, 900032)              # (training's seeds start at a million)
 VALIDATION_PLACES = (0.125, 0.375, 0.625, 0.875)      # on the log scale of time (physics.place)
 
 
@@ -49,7 +49,7 @@ def validation(op):
 
 def _batches(batch, N, seed):
     """Endless batches of fresh starting fields (batch, N, N), each made while the one before is in use."""
-    make = lambda step: torch.stack([fields.random_field(1000 + seed * 10**7 + step * batch + i, N)[0] for i in range(batch)])
+    make = lambda step: torch.stack([fields.random_field(10**6 + seed * 10**9 + step * batch + i, N)[0] for i in range(batch)])
     with ThreadPoolExecutor(1) as maker:
         step, ahead = 0, maker.submit(make, 0)
         while True:
@@ -58,11 +58,21 @@ def _batches(batch, N, seed):
             yield ready.result()
 
 
-def train(name, hours=None, steps=None, width=24, batch=16, lr=3e-4, N=129, device="xpu",
+def _loss(op, w0, tau):
+    """The mean square of the scaled residual, each field's as a share of how far its answer is from level (but at least
+    a tenth of how far its start was).  Without that share, small patterns and long times, where little is left of the
+    start, would hardly count."""
+    w, scaled = physics.residual(op.raw, w0, tau, step=TIME_STEP)
+    size = lambda v: physics.rms(v - physics.mean(v)).detach()
+    share = scaled / (torch.maximum(size(w), 0.1 * size(w0)) + 1e-3)[:, None, None]
+    return (share**2).mean()
+
+
+def train(name, hours=None, steps=None, width=16, batch=16, lr=1e-3, N=129, device="xpu",
           out_dir="experiments/equation_jump/runs", init=None, seed=0):
     """Train for `hours` or `steps`, whichever ends first.  Returns first_loss and last_loss (over ten steps each),
     best_val and best_path, the path of the best weights."""
-    if hours is None and steps is None:
+    if not hours and not steps:
         raise ValueError("say how long to train: hours, steps, or both")
     torch.manual_seed(seed)
     folder = os.path.join(out_dir, name)
@@ -99,7 +109,7 @@ def train(name, hours=None, steps=None, width=24, batch=16, lr=3e-4, N=129, devi
             group["lr"] = lr * warm * (0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * done)))
         w0 = next(batches).to(device, weights[0].dtype)
         tau = physics.time_at(torch.rand(batch, device=device, dtype=w0.dtype), N)
-        loss = (physics.residual(op.raw, w0, tau, step=TIME_STEP)[1]**2).mean()
+        loss = _loss(op, w0, tau)
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(weights, 1.0)
@@ -127,7 +137,7 @@ def train(name, hours=None, steps=None, width=24, batch=16, lr=3e-4, N=129, devi
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train the equation jump.")
     parser.add_argument("name")
-    for option, kind, default in (("hours", float, None), ("steps", int, None), ("width", int, 24), ("batch", int, 16), ("lr", float, 3e-4),
+    for option, kind, default in (("hours", float, None), ("steps", int, None), ("width", int, 16), ("batch", int, 16), ("lr", float, 1e-3),
                                   ("device", str, "xpu"), ("init", str, None), ("seed", int, 0)):
         parser.add_argument("--" + option, type=kind, default=default)
     print(train(**vars(parser.parse_args())))

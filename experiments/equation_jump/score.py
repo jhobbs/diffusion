@@ -28,6 +28,7 @@ from equation_jump.model import EquationJump
 
 LARGEST, AVERAGE = 0.01, 0.001                        # the targets: the largest and the average error, of the peak
 TIMES = (0.0005, 0.002, 0.005, 0.02, 0.05)
+ROUNDING = 1e-6                                       # of single precision: an evenly wet sheet has a bound of 0
 BOUND_SLACK = 1.02                                    # the bound is a sum over 16 times: allowed to be this much too small
 FAMILIES = ("gaussian", "cosine", "sums", "flat")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -105,11 +106,11 @@ def verdict(rows, solver_rows=None):
     """The worst largest and average error, whether the bound held everywhere (None if there is nothing to test it
     with), and whether the targets are met.  The bound is on the error against the grid's exact answer, and the solver's
     error is the grid's own, so the test is  rms <= 1.02 (bound + the solver's rms): 2% for the bound's sampling in time
-    (16 points; measured on a trained network, that sum is within 1% of one with 256 points)."""
+    (16 points; measured on a trained network, that sum is within 1% of one with 256 points), and 1e-6 for rounding."""
     largest, average = max(r["largest"] for r in rows), max(r["average"] for r in rows)
     holds = None
     if solver_rows is not None and all("bound" in r for r in rows):
-        holds = all(r["rms"] <= BOUND_SLACK * (r["bound"] + s["rms"]) for r, s in zip(rows, solver_rows))
+        holds = all(r["rms"] <= BOUND_SLACK * (r["bound"] + s["rms"]) + ROUNDING for r, s in zip(rows, solver_rows))
     return {"largest": largest, "average": average, "bound_holds": holds,
             "met": largest <= LARGEST and average <= AVERAGE and holds is not False}
 

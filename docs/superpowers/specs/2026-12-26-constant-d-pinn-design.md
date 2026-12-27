@@ -98,3 +98,10 @@ Two things were changed after short trials, before the timed training began.
 - **The rate of change in training.** A difference between two answers a small step in time apart (5e-4 of the log
   scale of time) instead of automatic differentiation: 1.5 s per training step instead of 2.65 s, and the two residuals
   differ by 1e-5 of their size. The validation number, the bound and the scores use the exact derivative.
+
+## Second design (2026-12-26, evening)
+
+The first run missed the targets. The network was replaced by one that is linear in the starting field and the same
+under the square's flips and turns, as the equation is for constant D, and the loss counts each field's residual as a
+share of how far the field is from level. It meets the targets on the scored cases after one hour of training. It
+cannot be carried over to a diffusivity that depends on w. Details: `experiments/equation_jump/RESULTS.md`.
