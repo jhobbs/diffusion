@@ -104,7 +104,8 @@ def train(name, hours=None, steps=None, width=24, batch=16, lr=3e-4, N=129, devi
         loss.backward()
         torch.nn.utils.clip_grad_norm_(weights, 1.0)
         optimiser.step()
-        torch._foreach_lerp_(averaged, weights, 1 - min(0.999, (1 + step) / (10 + step)))
+        with torch.no_grad():                         # (or every step's average would remember the one before it)
+            torch._foreach_lerp_(averaged, weights, 1 - min(0.999, (1 + step) / (10 + step)))
         losses.append(loss.detach())
         step += 1
         if step % 200 == 0:                           # (reading a loss waits for the GPU: not every step)

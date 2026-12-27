@@ -74,8 +74,9 @@ class _Attention(nn.Module):
 class FieldNet(nn.Module):
     """forward(w0 (B, N, N), s (B,)) -> a field (B, N, N), for EquationJump.raw to blend with the start.
 
-    The field is continued once beyond the walls by GHOSTS ghost points (its mirror image about the edge points: what a
-    no-flux wall looks like from inside), the network works on that larger field, and the sheet is cut out at the end.
+    The field is continued once beyond the walls by GHOSTS ghost points, each given the value of the point as far
+    inside the wall as it is outside (so there is no slope at a no-flux wall, and nothing flows across it); the network
+    works on that larger field, and the sheet is cut out at the end.
     Each level has 2n - 1 -> n points per side, so the levels' points coincide: N - 1 must be a multiple of 16."""
 
     def __init__(self, width=24):

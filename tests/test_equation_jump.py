@@ -2,7 +2,7 @@
 the field a time tau = D t / side^2 after any starting field, in one evaluation.  Everything is checked from outside:
 against the solver, against exact solutions, and for what must hold whatever the network has learned.
 Run from anywhere: .venv/bin/python tests/test_equation_jump.py"""
-import math, os, sys, tempfile
+import math, os, resource, sys, tempfile
 import torch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "experiments"))
 from diffusion import cell_areas, make_grid, make_stepper
@@ -60,6 +60,10 @@ def test_the_bound_is_above_the_true_error_and_not_far_above():
     error = physics.rms(fading(0.9)(START, tau) - fading(1.0)(START, tau))
     bound = physics.bound(fading(0.9), START, tau, steps=64)
     assert (error <= bound).all() and (bound < 5 * error).all()
+    # the residual of this jump is known, and so is its sum over time
+    known = 0.1 / 0.9 * physics.rms(START - 0.5) * (1 - torch.exp(-0.9 * RATE * tau))
+    assert torch.allclose(physics.bound(fading(0.9), START, tau, steps=256), known, rtol=1e-4, atol=0)
+    assert torch.allclose(bound, known, rtol=2e-3, atol=0) and torch.allclose(physics.bound(fading(0.9), START, tau), known, rtol=2e-2, atol=0)
 
 
 # --- the network ------------------------------------------------------------------------------------------------------
@@ -177,6 +181,24 @@ def test_a_jump_that_does_nothing_fails_and_a_bound_that_is_too_small_is_caught(
     v = score.verdict(score.score(nothing, bound=zero), solver)
     assert not v["met"] and v["largest"] > 0.05 and v["bound_holds"] is False
     assert score.verdict(score.score(score.solver_jump, bound=zero), solver)["bound_holds"] is True
+
+
+def test_a_long_run_does_not_use_more_and_more_memory():
+    out = tempfile.mkdtemp()
+    run = lambda name, steps: train.train(name, steps=steps, width=8, batch=2, N=17, device="cpu", out_dir=out)
+    used = lambda: resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024       # the most held so far, in MB (Linux)
+    run("short", 20)
+    before = used()
+    run("long", 600)
+    assert used() - before < 8, f"600 more steps took {used() - before:.0f} MB more"
+
+
+def test_a_bound_that_is_a_few_percent_too_small_is_caught():
+    row = lambda rms, bound: [{"largest": 0.0, "average": 0.0, "rms": rms, "bound": bound}]
+    exact_grid = [{"rms": 0.0}]
+    assert score.verdict(row(1.0, 1.0), exact_grid)["bound_holds"] is True
+    assert score.verdict(row(1.01, 1.0), exact_grid)["bound_holds"] is True          # (the bound is sampled in time)
+    assert score.verdict(row(1.05, 1.0), exact_grid)["bound_holds"] is False
 
 
 if __name__ == "__main__":
