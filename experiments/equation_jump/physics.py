@@ -72,8 +72,11 @@ def mean(v):
 
 
 def rms(v):
-    """The root mean square of each field over the sheet (edge points count for the half cells they own): (B,)."""
-    return torch.sqrt((_areas(v.shape[-1], v.dtype, v.device) * v**2).sum(dim=(-2, -1)))
+    """The root mean square of each field over the sheet (edge points count for the half cells they own): (B,).
+    Its gradient at a field of zeros is taken as 0, not infinite."""
+    square = (_areas(v.shape[-1], v.dtype, v.device) * v**2).sum(dim=(-2, -1))
+    some = square > 0
+    return torch.sqrt(torch.where(some, square, torch.ones_like(square))) * some
 
 
 def residual(jump, w0, tau, step=None):

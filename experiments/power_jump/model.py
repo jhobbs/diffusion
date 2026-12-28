@@ -51,9 +51,13 @@ class PowerNet(nn.Module):
         self.out, self.last = _gains(width, 1.0), _Conv(width, 1)
         self.last.weight.data *= 0.1
 
+    def _seen(self, d, u):
+        """The channels the network is given (a network for another equation may add some)."""
+        return torch.stack([d, u], dim=1)
+
     def forward(self, d, u, s):
         t = self.time(s)
-        x = self.down[0](self.first(torch.stack([d, u], dim=1)), t)
+        x = self.down[0](self.first(self._seen(d, u)), t)
         kept = [x]
         for k in range(1, LEVELS):
             x = self.down[k](self.shrink[k - 1](x), t)
