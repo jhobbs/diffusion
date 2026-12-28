@@ -123,11 +123,15 @@ class EquationJump:
     def __init__(self, net, N):
         self.net, self.N = net, N
 
+    @staticmethod
+    def _check_grid(N):
+        if N < 33 or (N - 1) % 16:
+            raise ValueError(f"the network halves its grid four times: N - 1 must be a multiple of 16 (33, 65, 129, ...), not N = {N}")
+
     @classmethod
     def fresh(cls, width, N, seed=0):
         """An untrained network for the grid of N x N points."""
-        if N < 33 or (N - 1) % 16:
-            raise ValueError(f"the network halves its grid four times: N - 1 must be a multiple of 16 (33, 65, 129, ...), not N = {N}")
+        cls._check_grid(N)
         with torch.random.fork_rng(devices=[]):       # the caller's random numbers are left as they were
             torch.manual_seed(seed)
             net = LinearNet(width)
@@ -151,6 +155,10 @@ class EquationJump:
         gate = (tau / (tau + physics.spacing2(n)))[:, None, None]      # 0 at tau = 0, and linear in tau below h^2
         change = gate * (field - physics.mean(field) - d)
         return w0 + change
+
+    def residual(self, w0, tau, step=None):
+        """(answer, scaled residual) of the equation this network is trained on (physics.residual)."""
+        return physics.residual(self.raw, w0, tau, step)
 
     def _checked(self, w0, tau):
         """(fields (B, N, N), times (B,), was it a single field), on the network's device and in its precision."""
@@ -186,14 +194,19 @@ class EquationJump:
             out = physics.bound(self.raw, w, times, steps)
         return out[0] if single else out
 
+    def _settings(self):
+        """What fresh() needs to make this network again."""
+        return {"width": self.net.width, "N": self.N}
+
     def save(self, path):
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         weights = {name: value.detach().cpu() for name, value in self.net.state_dict().items()}
-        torch.save({"width": self.net.width, "N": self.N, "weights": weights}, path)
+        torch.save({**self._settings(), "weights": weights}, path)
 
     @classmethod
     def load(cls, path, device="cpu"):
         kept = torch.load(path, map_location="cpu")
-        op = cls.fresh(kept["width"], kept["N"])
-        op.net.load_state_dict(kept["weights"])
+        weights = kept.pop("weights")
+        op = cls.fresh(**kept)
+        op.net.load_state_dict(weights)
         return op.to(device)

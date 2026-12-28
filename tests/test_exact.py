@@ -55,6 +55,17 @@ def test_barenblatt_spreads_by_power_law_diffusion_into_dry_paper_and_keeps_its_
         assert (f(10.0)[r2 > 0.45**2] == 0).all() and f(10.0).max() < f(0.0).max(), p        # wider and lower, dry beyond
 
 
+def test_stripe_spreads_by_power_law_diffusion_and_keeps_its_water():
+    for p in (1, 2):
+        f = lambda t: exact.stripe(X, t, p, D0=0.01, at=0.45, radius=0.2)
+        start, late = f(0.0), f(T)
+        assert abs(start.max() - 1) < 1e-3 and late.max() < start.max() and np.ptp(late, axis=1).max() == 0
+        assert abs(late[:, 0].sum() / start[:, 0].sum() - 1) < 1e-2
+        inside = late[INSIDE] > 0.3 * late.max()             # (the front itself has a kink)
+        off = np.abs(rate(f) - 0.01 / (p + 1) * laplacian(late**(p + 1)))[inside].max()
+        assert off < 1e-2 * np.abs(rate(f)[inside]).max(), p
+
+
 def test_tensors_give_the_same_as_arrays():
     U, V = torch.as_tensor(X), torch.as_tensor(Y)
     for f in (lambda X, Y: exact.gaussian(X, Y, 1.0, 0.01), lambda X, Y: exact.cosine(X, Y, 1.0, 0.01),

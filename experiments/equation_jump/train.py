@@ -30,26 +30,26 @@ VALIDATION_PLACES = (0.125, 0.375, 0.625, 0.875)      # on the log scale of time
 
 
 @functools.lru_cache(maxsize=4)
-def _validation_fields(N):
+def validation_fields(N):
     return torch.stack([fields.random_field(seed, N)[0] for seed in VALIDATION_SEEDS])
 
 
 def validation(op):
     """The root mean square of the scaled residual over 32 fixed fields at four fixed times each."""
     weight = next(op.net.parameters())
-    starts = _validation_fields(op.N).to(weight.device, weight.dtype)
+    starts = validation_fields(op.N).to(weight.device, weight.dtype)
     squares = []
     with torch.no_grad():
         for s in VALIDATION_PLACES:
             for w0 in starts.split(16):
                 tau = physics.time_at(torch.full((len(w0),), s, device=weight.device, dtype=weight.dtype), op.N)
-                squares.append(physics.rms(physics.residual(op.raw, w0, tau)[1])**2)
+                squares.append(physics.rms(op.residual(w0, tau)[1])**2)
     return float(torch.cat(squares).mean().sqrt())
 
 
-def _batches(batch, N, seed):
+def _batches(batch, N, seed, random_field):
     """Endless batches of fresh starting fields (batch, N, N), each made while the one before is in use."""
-    make = lambda step: torch.stack([fields.random_field(10**6 + seed * 10**9 + step * batch + i, N)[0] for i in range(batch)])
+    make = lambda step: torch.stack([random_field(10**6 + seed * 10**9 + step * batch + i, N)[0] for i in range(batch)])
     with ThreadPoolExecutor(1) as maker:
         step, ahead = 0, maker.submit(make, 0)
         while True:
@@ -62,7 +62,7 @@ def _loss(op, w0, tau):
     """The mean square of the scaled residual, each field's as a share of how far its answer is from level (but at least
     a tenth of how far its start was).  Without that share, small patterns and long times, where little is left of the
     start, would hardly count."""
-    w, scaled = physics.residual(op.raw, w0, tau, step=TIME_STEP)
+    w, scaled = op.residual(w0, tau, step=TIME_STEP)
     size = lambda v: physics.rms(v - physics.mean(v)).detach()
     share = scaled / (torch.maximum(size(w), 0.1 * size(w0)) + 1e-3)[:, None, None]
     return (share**2).mean()
@@ -72,24 +72,30 @@ def train(name, hours=None, steps=None, width=16, batch=16, lr=1e-3, N=129, devi
           out_dir="experiments/equation_jump/runs", init=None, seed=0):
     """Train for `hours` or `steps`, whichever ends first.  Returns first_loss and last_loss (over ten steps each),
     best_val and best_path, the path of the best weights."""
+    op = EquationJump.load(init) if init else EquationJump.fresh(width, N, seed)
+    return fit(op, name, hours, steps, batch, lr, device, out_dir, seed, init=init)
+
+
+def fit(op, name, hours, steps, batch, lr, device, out_dir, seed, loss_of=_loss, validate=validation, make_optimiser=torch.optim.AdamW,
+        random_field=fields.random_field, init=None):
+    """The training loop, for any network with EquationJump's methods."""
     if not hours and not steps:
         raise ValueError("say how long to train: hours, steps, or both")
     torch.manual_seed(seed)
     folder = os.path.join(out_dir, name)
     os.makedirs(folder, exist_ok=True)
-    op = EquationJump.load(init) if init else EquationJump.fresh(width, N, seed)
     op.to(device).net.train()
     N = op.N
-    average = EquationJump(copy.deepcopy(op.net).eval().requires_grad_(False), N)     # of the weights: what is judged and kept
+    average = type(op)(copy.deepcopy(op.net).eval().requires_grad_(False), N)     # of the weights: what is judged and kept
     weights, averaged = list(op.net.parameters()), list(average.net.parameters())
-    optimiser = torch.optim.AdamW(weights, lr=lr, weight_decay=1e-4)
+    optimiser = make_optimiser(weights, lr=lr, weight_decay=1e-4)
     log = open(os.path.join(folder, "log.txt"), "a")
 
     def say(text):
         print(text, flush=True); log.write(text + "\n"); log.flush()
 
     def judge(best):
-        number = validation(average)
+        number = validate(average)
         say(f"step {step:7d}  VAL {number:.4e}" + ("  best" if number < best else ""))
         if number < best:
             average.save(best_path)
@@ -99,7 +105,7 @@ def train(name, hours=None, steps=None, width=16, batch=16, lr=1e-3, N=129, devi
         f"init {init}, seed {seed}, on {device}")
     best, best_path, losses = math.inf, os.path.join(folder, "best.pt"), []
     t0, step, validated = time.perf_counter(), 0, -1
-    batches = _batches(batch, N, seed)
+    batches = _batches(batch, N, seed, random_field)
     while True:
         done = max((time.perf_counter() - t0) / (3600 * hours) if hours else 0.0, step / steps if steps else 0.0)   # share of the run
         if done >= 1:
@@ -109,7 +115,7 @@ def train(name, hours=None, steps=None, width=16, batch=16, lr=1e-3, N=129, devi
             group["lr"] = lr * warm * (0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * done)))
         w0 = next(batches).to(device, weights[0].dtype)
         tau = physics.time_at(torch.rand(batch, device=device, dtype=w0.dtype), N)
-        loss = _loss(op, w0, tau)
+        loss = loss_of(op, w0, tau)
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(weights, 1.0)

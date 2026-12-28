@@ -51,3 +51,11 @@ def barenblatt(X, Y, t, p, D0, at=(0.5, 0.5), radius=0.2, peak=1.0):
     s = (1 + t / age)**(-1 / (p + 1))                      # its height now, over what it was; its area grows as 1 / s
     r2 = (X - at[0])**2 + (Y - at[1])**2
     return peak * s * (1 - r2 * s / radius**2).clip(min=0)**(1 / p)
+
+
+def stripe(X, t, p, D0, at=0.5, radius=0.2, peak=1.0):
+    """The same equation as barenblatt, for a stripe across the whole sheet: the water spreads in x only, from the line
+    x = at, and reaches exactly to `radius` on both sides at t = 0."""
+    age = p * radius**2 / (2 * D0 * (p + 2) * peak**p)
+    s = (1 + t / age)**(-1 / (p + 2))                      # its height now, over what it was; its width grows as 1 / s
+    return peak * s * (1 - (X - at)**2 * s**2 / radius**2).clip(min=0)**(1 / p)

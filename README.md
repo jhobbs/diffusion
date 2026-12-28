@@ -51,10 +51,11 @@ save it if given a file. `frame({"w": w0})` draws fields before there is a run. 
 
 ## Networks trained on the equation
 
-Two physics-informed networks (PINNs). Both learn from the equation alone: no solver output, no measured data.
+Three physics-informed networks (PINNs). All learn from the equation alone: no solver output, no measured data.
 
 - **The drop network** (`diffusion.networks.WaterDropPINN`) knows one particular drop, with LETd diffusivity, at any point and time.
 - **The equation jump** (`experiments/equation_jump/`) takes *any* starting field on a 129 x 129 grid and gives the field a time later in one evaluation, for constant D only. Checked against exact solutions, its worst largest error is 0.43% of the peak and its worst average 0.083% on the 75 scored cases (0.37% and 0.131% on 180 further ones). The solver is more accurate still; the network takes 12 ms on a laptop GPU where the solver takes 27 ms on the processor. Its weights are not in the repository: `train.py` makes them in about an hour. Details: [RESULTS.md](experiments/equation_jump/RESULTS.md).
+- **The power-law jump** (`experiments/power_jump/`) does the same for a diffusivity that grows with the wetness, `D = D0 w^p`, one training per `p`. Worst average error on the scored exact cases: 0.17% for p = 1, which meets its targets there, and 0.34% for p = 2, which does not. For p = 1 the longest jump takes 28 ms on a laptop GPU; the solver takes about 315 ms on the processor to do better. Details: [RESULTS.md](experiments/power_jump/RESULTS.md).
 
 ## Where things are
 
@@ -64,7 +65,7 @@ Two physics-informed networks (PINNs). Both learn from the equation alone: no so
 | [`docs/models.md`](docs/models.md) | which model for which situation: accuracy, convergence and cost |
 | `*.ipynb` | the notebooks: `water drop`, `three dyes`, `mixed drop`, `dye effects`, `paper strip`, `water drop pinn`, and `diffusion stuff` (Gray–Scott) |
 | `benchmarks/` | `convergence.py`, the ladder of test problems; `performance.py`, which writes the tables of `docs/models.md` |
-| `experiments/` | not part of the package: the jump network, and the training of the drop network |
+| `experiments/` | not part of the package: the jump networks, and the training of the drop network |
 | `tests/` | plain scripts: `python tests/test_solver.py` |
 
 ## Install
