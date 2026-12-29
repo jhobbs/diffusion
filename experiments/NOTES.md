@@ -45,6 +45,8 @@ experiment's RESULTS.md. Add to it after every stage, failures included.
 - **Varied hard starts carry over to kinds never seen**: with sharp solids, strokes, stripes, blots, specks and ramps in the data, held-out letters,
   spirals and checkerboards went from 0.025 to 0.0023 average and 0.48 to 0.021 largest, and soft starts got no worse. (once)
 - 12,000 runs, half hard: hard validation starts ended 56% worse than trained-on ones, soft ones no worse. Next: more runs, mostly hard. (guess)
+- 24,000 runs, two thirds hard, 92,000 steps: hard starts from 0.0027 to 0.0011 on the same validation runs, and the gap to trained-on runs down to
+  16%. The trained-on error is now close to the unseen one: a bigger network is the next thing to try. (guess)
 - Check that held-out kinds are really absent: read every generator, the reused ones too. Rings hid among the old "shapes".
 - **The times are baked into the data.** The first two networks never saw a jump under 1 s and were useless there. Decide the whole range first.
 - Keep some *kinds* of start out of training altogether, and score them apart from the test runs. (since 2026-12-28)
@@ -77,6 +79,12 @@ The skill `cloud-gpu-training` (~/.claude/skills) has the procedure, helpers and
 
 - `net.compile()`: 1.5 x faster steps. (tested)
 - Batches of 64 take 1.8 x as long as 32: little to gain. (tested)
+
+- A GH200 went silent 20-odd minutes into a session (2026-12-28), restart included: everything on it was lost, about $2.
+- Rehearse the real scripts with a handful of *real-size* runs and time them: harder starts had made a solver run 12 s instead of 2,
+  mostly nearly saturated sheets that were even within seconds and solved on for a minute.
+
+- Checkpoint everything needed to go on, not only the best weights, and copy it home as it appears; `flow/train.py --resume` does. (tested)
 
 ## Next, for more complex models
 

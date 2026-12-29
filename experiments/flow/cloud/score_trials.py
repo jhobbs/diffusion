@@ -1,6 +1,15 @@
-import sys; sys.path.insert(0,"experiments")
-from flow import data,score
+"""On the machine, from the project folder: python score_trials.py WEIGHTS.pt ...: each network on the validation runs, soft and hard starts apart."""
+import sys
+import torch
+sys.path.insert(0, "experiments")
+from flow import data, fields, score
 from flow.model import FlowJump
-f,t=data.load("val")
-for n in sys.argv[1:]:
-    op=FlowJump.load(f"experiments/flow/runs/{n}/best.pt","cuda"); a,b=score.score(op,f,t),score.semigroup(op,f,t); print("==",n); score.show(a,b); print({k:(round(v,5) if not isinstance(v,bool) else v) for k,v in score.verdict(a,b).items()},flush=True)
+
+frames, times = data.load("val")
+hard = torch.tensor([fields.is_hard(k) for k in data.kinds("val", len(frames))])
+for path in sys.argv[1:]:
+    op = FlowJump.load(path, "cuda")
+    for part, some in (("soft", ~hard), ("hard", hard)):
+        rows, splits = score.score(op, frames[some], times), score.semigroup(op, frames[some], times)
+        print(f"== {path} {part} ({int(some.sum())})", {k: round(float(v), 5) for k, v in score.verdict(rows, splits).items()})
+        print("   from the start, average / largest:", "  ".join(f"{r['jump']:g} s {r['average_95']:.5f} / {r['largest_95']:.4f}" for r in rows if r["begin"] == 0), flush=True)

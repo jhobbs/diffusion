@@ -1,7 +1,7 @@
 """The flow operator (experiments/flow/): a network, learned from solver runs, that gives the water any time up to 600 s
 after any starting field, for LETd on a 5 cm sheet.  Checked from outside, on what must hold whatever it has learned, and
 the scoring on the solver itself.  Run from anywhere: .venv/bin/python tests/test_flow.py"""
-import math, os, sys, tempfile
+import math, os, sys, tempfile, time
 import torch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "experiments"))
 from diffusion import Diffusivity, cell_areas, make_stepper
@@ -32,6 +32,17 @@ def test_a_run_is_the_solvers_from_its_start():
     frames = data.run(5, [0.0, 10.0, 50.0], N)
     whole = make_stepper(N, 50.0, Diffusivity("LETd"), 0.05, tol=1e-5)({"w": frames[0]})["w"]
     assert frames.shape == (3, N, N) and (frames[2] - whole).abs().max() < 1e-4 < (frames[1] - frames[0]).abs().max()
+
+
+def test_a_sheet_that_has_evened_out_is_not_solved_any_further():
+    wet = torch.ones((129, 129), dtype=torch.float64)
+    wet[40:43, 60:62] = 0.0                                            # evens out within seconds; solved to the end it takes a minute
+    began = time.perf_counter()
+    frames = data.follow(wet, [0.0, 0.5, 2.0, 10.0, 50.0, 200.0, 600.0])
+    assert time.perf_counter() - began < 20
+    level = (cell_areas(129) * wet).sum()
+    assert (frames[-1] - level).abs().max() < 1e-5 and all(abs((cell_areas(129) * f).sum() - level) < 1e-9 for f in frames)
+    assert (frames[1] - level).abs().max() > 1e-5
 
 
 def test_kept_runs_come_back_and_the_splits_share_no_start():
@@ -140,6 +151,35 @@ def test_no_answer_is_drier_or_wetter_than_the_start_ever_was():
     low, high = 0.2 + 0.6 * FIELDS.amin(dim=(1, 2)), 0.2 + 0.6 * FIELDS.amax(dim=(1, 2))
     assert (out.amin(dim=(1, 2)) >= low - 1e-12).all() and (out.amax(dim=(1, 2)) <= high + 1e-12).all()
     assert (water(out) / water(FIELDS * 0.6 + 0.2) - 1).abs().max() < 1e-12 and (op(out, 60.0) - out).abs().max() > 0
+
+
+def test_a_run_that_died_goes_on_as_if_nothing_had_happened():
+    out = folder()
+    options = dict(data_dir=out, steps=30, width=8, batch=2, device="cpu", out_dir=out, check_every=10)
+    whole = train.train("whole", **options)
+    real, calls = train.loss, []
+    def dies(*a):
+        calls.append(1)
+        if len(calls) == 25:
+            raise KeyboardInterrupt
+        return real(*a)
+    train.loss = dies
+    try:
+        train.train("cut", **options)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        train.loss = real
+    rest = train.train("cut", resume=True, **options)
+    assert rest["steps"] == 30 and "goes on from step 20" in open(os.path.join(out, "cut", "log.txt")).read()
+    assert abs(rest["best_val"] / whole["best_val"] - 1) < 1e-5
+    a, b = (model.FlowJump.load(os.path.join(out, n, "last.pt")) for n in ("whole", "cut"))
+    assert (a(FIELDS, 60.0) - b(FIELDS, 60.0)).abs().max() < 1e-5
+    try:
+        train.train("cut", resume=True, **{**options, "batch": 3})      # not the run it was
+    except ValueError:
+        return
+    raise AssertionError("went on with other settings")
 
 
 def test_an_even_sheet_among_the_runs_does_not_spoil_training():

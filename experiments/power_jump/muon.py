@@ -24,6 +24,15 @@ class Muon:
             for w in some:
                 w.grad = None
 
+    def state_dict(self):
+        return {"adam": self.adam.state_dict(), "momenta": [momentum for _, momentum in self.groups]}
+
+    def load_state_dict(self, state):
+        self.adam.load_state_dict(state["adam"])
+        self.param_groups = self.adam.param_groups
+        for (_, momentum), kept in zip(self.groups, state["momenta"], strict=True):
+            momentum.copy_(kept)
+
     @torch.no_grad()
     def step(self):
         rate = self.param_groups[0]["lr"] * self.RATE

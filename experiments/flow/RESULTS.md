@@ -3,7 +3,38 @@
 `flow(w0, t)`: the water t seconds after any start, in one evaluation of 20 ms, learned from solver runs. Errors are against the
 solver (tol 1e-4), in units of w (1 = saturated).
 
-**The second network (`any_w64`) meets every target on soft starts. On hard ones, held-out kinds included, it is 1.8 to 5 times over them. It
+**The third network (`all_w64`) meets every target on soft starts. On hard ones and on held-out kinds it is about twice over the average
+target and 1.3 to 1.4 times over the largest-error one.** It learned jumps from 0.1 s up and refuses shorter ones.
+
+| 95% of runs, at the hardest jump from 6 s up | Target | Soft (92) | Hard (208) | Held-out kinds (200) |
+|---|---|---|---|---|
+| Average error | 0.0005 | 0.00025 | 0.00090 | 0.0012 |
+| Largest error | 0.01 | 0.0033 | 0.014 | 0.013 |
+| Two jumps against one, average | 0.0005 | 0.00024 | 0.00071 | 0.0013 |
+| Two jumps against one, largest | 0.01 | 0.0026 | 0.0087 | 0.0082 |
+| Worst single run, average / largest | | 0.0004 / 0.006 | 0.0040 / 0.053 | 0.0024 / 0.018 |
+
+Fresh test runs, scored once (`results_all_w64_test.json`, `results_all_w64_odd.json`). Hard: sharp solids, strokes, stripes, blots, specks,
+ramps. Held out, never trained on: letters, spirals, stars, checkerboards.
+
+- The middle hard run is at 0.0002 for every jump; a few kinds make the 95%. Meeting all targets: every soft kind, ramps, strokes. Worst: checkerboards
+  (0.0021) and sharp stripes (0.0017) on average; specks (0.036), checkerboards (0.020) at one point.
+- Jumps of 0.1 s and 1 s have no targets. Hard starts: 0.0021 / 0.073 and 0.0014 / 0.026 (average / largest).
+- One wet point in dry paper: largest error 0.07 at 6 s, 0.03 at 600 s. One dry point in saturated paper: still 0.2 at every time.
+- Speed, 600 s: 19 ms on the laptop's GPU. The solver on its processor: 1.2 to 2.2 s at its usual setting. Loosened to tol 0.01 it takes 0.38 s and
+  is about as accurate as the network or somewhat better: against that the network is 20 times faster.
+
+Training: the second network continued for 7,728 steps on 5,000 runs, then 92,402 steps (75 minutes) on 24,000, two thirds of them hard, at times
+from 0.1 s. At the end unseen runs were 16% worse than trained-on ones at the same times, so the network's size now limits it more
+than the data. Cloud: 107 minutes on a GH200, about $4.60; one before it died after some 20 minutes, about $1.75.
+
+    bash experiments/flow/cloud/stages.sh 5000 24000 60
+    python experiments/flow/train.py warm --hours 0.13 --data_dir small --init SECOND_NETWORK
+    python experiments/flow/train.py all_w64 --hours 1.25 --init experiments/flow/runs/warm/best.pt
+
+# The second network (`any_w64`)
+
+**It meets every target on soft starts. On hard ones, held-out kinds included, it is 1.8 to 5 times over them. It
 fails on single wet or dry points, and on jumps shorter than about 1 s, which it never learned.**
 
 | 95% of runs, at the hardest jump | Target | Soft starts (200) | Test (300) | Its hard starts (145) | Held-out kinds (157) |
@@ -24,7 +55,7 @@ fails on single wet or dry points, and on jumps shorter than about 1 s, which it
 - Speed, 600 s: 20 ms on the laptop's GPU, solver 1.5 to 2.0 s on its processor: 74 to 96 times. Loosened to about the network's
   accuracy (tol 0.01), the solver is some 2.7 times faster: then roughly 30 times.
 
-## The second network
+## Its training
 
 The first network continued on 12,000 runs, half of them hard, half of all examples beginning at the start: 48,741 steps, 75 minutes on an
 A100. Exact by build, new since the first: no answer is drier or wetter than the start's extremes. Overtraining, all of it on the

@@ -9,7 +9,8 @@ between the two ways to c.  Muon, averaged weights, a cosine schedule.
 
 Every check_every steps the averaged weights are judged on the validation runs and, the same way, on some of the runs they
 learn from, at the same times (data.py, seen): a growing gap between the two is overtraining.  best.pt holds the weights best on the validation runs, and a run
-that has not bettered them for `patience` checks stops.  Writes runs/NAME/log.txt, best.pt, last.pt."""
+that has not bettered them for `patience` checks stops.
+Every check also writes state.pt, all that is needed to go on: --resume with the same settings picks a run that died up from there.  Writes runs/NAME/log.txt, best.pt, last.pt."""
 import argparse
 import copy
 import math
@@ -54,7 +55,7 @@ def validation(op, frames, times, batch=25):
 
 def train(name, data_dir="experiments/flow/data", hours=None, steps=None, width=64, batch=32, lr=1e-3, split=1.0, device="cuda",
           out_dir="experiments/flow/runs", init=None, seed=0,
-          check_every=1000, patience=12, fresh=0.5):
+          check_every=1000, patience=12, fresh=0.5, resume=False):
     if not hours and not steps:
         raise ValueError("say how long to train: hours, steps, or both")
     torch.manual_seed(seed)
@@ -88,6 +89,28 @@ def train(name, data_dir="experiments/flow/data", hours=None, steps=None, width=
         f"split {split:g}, fresh {fresh:g}, init {init}, seed {seed}, on {device}")
     stale, best, best_path, losses = 0, math.inf, os.path.join(folder, "best.pt"), []
     t0, step, validated = time.perf_counter(), 0, -1
+    state_path, on_gpu = os.path.join(folder, "state.pt"), device.startswith("cuda")
+    settings = {"hours": hours, "steps": steps, "width": op.net.width, "batch": batch, "lr": lr, "split": split, "fresh": fresh, "seed": seed, "runs": len(frames)}
+
+    def keep():
+        torch.save({"settings": settings, "net": op.net.state_dict(), "average": average.net.state_dict(), "optimiser": optimiser.state_dict(),
+                    "step": step, "seconds": time.perf_counter() - t0, "best": best, "stale": stale, "losses": losses[:10] + losses[-10:],
+                    "random": torch.get_rng_state(), "random_gpu": torch.cuda.get_rng_state() if on_gpu else None}, state_path + ".new")
+        os.replace(state_path + ".new", state_path)   # (a run that dies here still has the one before)
+
+    if resume and os.path.exists(state_path):
+        state = torch.load(state_path, map_location="cpu")
+        if state["settings"] != settings:
+            raise ValueError(f"that run had other settings: {state['settings']}, not {settings}")
+        op.net.load_state_dict(state["net"])
+        average.net.load_state_dict(state["average"])
+        optimiser.load_state_dict(state["optimiser"])
+        step, t0, best, stale = state["step"], time.perf_counter() - state["seconds"], state["best"], state["stale"]
+        losses = [v.to(device) for v in state["losses"]]
+        torch.set_rng_state(state["random"])
+        if on_gpu:
+            torch.cuda.set_rng_state(state["random_gpu"])
+        say(f"goes on from step {step}")
     while True:
         done = max((time.perf_counter() - t0) / (3600 * hours) if hours else 0.0, step / steps if steps else 0.0)
         if done >= 1:
@@ -117,6 +140,7 @@ def train(name, data_dir="experiments/flow/data", hours=None, steps=None, width=
         if step % check_every == 0:
             before, validated, best = best, step, judge(best)
             stale = 0 if best < before else stale + 1
+            keep()
             if stale >= patience:
                 say(f"stopped at step {step}: no better for {patience} checks")
                 break
@@ -135,4 +159,5 @@ if __name__ == "__main__":
                                   ("lr", float, 1e-3), ("split", float, 1.0), ("device", str, "cuda"), ("init", str, None), ("seed", int, 0),
                                   ("check_every", int, 1000), ("patience", int, 12), ("fresh", float, 0.5)):
         parser.add_argument("--" + option, type=kind, default=default)
+    parser.add_argument("--resume", action="store_true")
     print(train(**vars(parser.parse_args())))

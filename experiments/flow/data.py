@@ -18,8 +18,9 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from diffusion import Diffusivity, make_stepper
 from flow import fields
+from power_jump import physics
 
-SHEET, T_MAX, TOL = 0.05, 600.0, 1e-4                 # m, s, the solver's tolerance
+SHEET, T_MAX, TOL, EVEN = 0.05, 600.0, 1e-4, 1e-5      # m, s, the solver's tolerance, the spread of w called even
 FIRST_SEED = {"train": 50_000_000, "seen": 50_000_000, "val": 60_000_000, "test": 110_000_000, "odd": 120_000_000}
 # seen: the first training runs again, but at the times of the others, to compare errors fairly; odd: kinds never trained on
 KEPT, T_MIN = 26, 0.1                                 # frames of a training run; s, the shortest jump
@@ -36,14 +37,22 @@ def unpack(kept):
     return (kept.float() + 32768) / 65535
 
 
-def run(seed, times, N=129, odd=False):
-    """The solver's fields (len(times), N, N) at the times (s, the first 0) after the random start of this seed."""
-    w = (fields.odd_field if odd else fields.random_field)(seed, N)[0]
+def follow(w, times):
+    """The solver's fields (len(times), N, N) at the times (s, the first 0) after the start w.  Once a sheet is even to within EVEN it stays
+    so and is not solved further: for nearly saturated paper that is within seconds, and the rest would take the solver a minute."""
     frames = [w]
     for before, after in zip(times, times[1:]):
-        w = make_stepper(N, float(after - before), PAPER, SHEET, tol=TOL)({"w": w})["w"]
+        if float(w.max() - w.min()) < EVEN:
+            w = physics.mean(w[None])[0].expand_as(w)
+        else:
+            w = make_stepper(len(w), float(after - before), PAPER, SHEET, tol=TOL)({"w": w})["w"]
         frames.append(w)
     return torch.stack(frames)
+
+
+def run(seed, times, N=129, odd=False):
+    """follow() from the random start of this seed."""
+    return follow((fields.odd_field if odd else fields.random_field)(seed, N)[0], times)
 
 
 def _times(split, seed):
