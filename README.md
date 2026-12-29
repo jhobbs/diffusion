@@ -57,6 +57,28 @@ Three physics-informed networks (PINNs). All learn from the equation alone: no s
 - **The equation jump** (`experiments/equation_jump/`) takes *any* starting field on a 129 x 129 grid and gives the field a time later in one evaluation, for constant D only. Checked against exact solutions, its worst largest error is 0.43% of the peak and its worst average 0.083% on the 75 scored cases (0.37% and 0.131% on 180 further ones). The solver is more accurate still; the network takes 12 ms on a laptop GPU where the solver takes 27 ms on the processor. Its weights are not in the repository: `train.py` makes them in about an hour. Details: [RESULTS.md](experiments/equation_jump/RESULTS.md).
 - **The power-law jump** (`experiments/power_jump/`) does the same for a diffusivity that grows with the wetness, `D = D0 w^p`, one training per `p`. Worst average error on the scored exact cases: 0.17% for p = 1, which meets its targets there, and 0.34% for p = 2, which does not. For p = 1 the longest jump takes 28 ms on a laptop GPU; the solver takes about 315 ms on the processor to do better. Details: [RESULTS.md](experiments/power_jump/RESULTS.md).
 
+## A network trained on the solver
+
+<p align="center">
+  <img src="docs/images/flow_operator.png" width="700" alt="Three rows of pictures at the start, 6, 60 and 600 s: the letters K and X spreading by the solver, the same by the network, and their difference magnified 100 times">
+</p>
+
+**The flow operator** (`experiments/flow/`) is a neural solution operator: `flow(w0, t)` takes *any* starting field of water on a 5 cm sheet with LETd
+diffusivity, on a 129 x 129 grid, and gives the field `t` seconds later, 0.1 to 600 s, in one evaluation. Two jumps in a row give nearly what one long jump does;
+the network is trained for that. It never trained on letters; of the test sheets with letters, the picture shows the one with the middle error.
+
+For jumps of 6 s and longer, 95% of the test runs stay within these errors against the solver (1 = saturated paper):
+
+| | Target | Soft starts | Hard starts: sharp, saturated or thin | Kinds it never trained on |
+|---|---|---|---|---|
+| Average error | 0.0005 | 0.0003 | 0.0009 | 0.0012 |
+| Largest error | 0.010 | 0.003 | 0.014 | 0.013 |
+| Two jumps against one, average | 0.0005 | 0.0002 | 0.0007 | 0.0013 |
+
+It takes 19 ms on a laptop GPU, whatever the time. For 600 s the solver takes 1.2 to 2.2 s on the processor, or 0.38 s when loosened to an accuracy like the network's or
+a little better. Weak spots: a single dry point in saturated paper, and the first second after a sharp start. Its weights are not in the
+repository. Details: [RESULTS.md](experiments/flow/RESULTS.md); what all these trainings taught: [NOTES.md](experiments/NOTES.md).
+
 ## Where things are
 
 | | |
@@ -65,7 +87,7 @@ Three physics-informed networks (PINNs). All learn from the equation alone: no s
 | [`docs/models.md`](docs/models.md) | which model for which situation: accuracy, convergence and cost |
 | `*.ipynb` | the notebooks: `water drop`, `three dyes`, `mixed drop`, `dye effects`, `paper strip`, `water drop pinn`, and `diffusion stuff` (Gray–Scott) |
 | `benchmarks/` | `convergence.py`, the ladder of test problems; `performance.py`, which writes the tables of `docs/models.md` |
-| `experiments/` | not part of the package: the jump networks, and the training of the drop network |
+| `experiments/` | not part of the package: the jump networks, the flow operator, and the training of the drop network |
 | `tests/` | plain scripts: `python tests/test_solver.py` |
 
 ## Install
