@@ -1,0 +1,9 @@
+adamw --steps 3000 --data_dir small --optimiser adamw
+noclip --steps 3000 --data_dir small --clip 0
+early --steps 3000 --data_dir small --early 0.3
+amp --steps 3000 --data_dir small --amp
+w96 --steps 3000 --data_dir small --width 96
+peak0 --steps 3000 --data_dir small --peak 0
+split0.3 --steps 3000 --data_dir small --split 0.3
+split3 --steps 3000 --data_dir small --split 3
+b16 --steps 3000 --data_dir small --batch 16 --steps 6000

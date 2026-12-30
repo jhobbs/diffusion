@@ -1,0 +1,8 @@
+s0 --steps 3000 --data_dir small
+s1 --steps 3000 --data_dir small --seed 1
+s2 --steps 3000 --data_dir small --seed 2
+lr3e-4 --steps 3000 --data_dir small --lr 3e-4
+lr3e-3 --steps 3000 --data_dir small --lr 3e-3
+w3e-4 --steps 3000 --data_dir small --init old/all_w64.pt --lr 3e-4
+w1e-4 --steps 3000 --data_dir small --init old/all_w64.pt --lr 1e-4
+w3e-5 --steps 3000 --data_dir small --init old/all_w64.pt --lr 3e-5

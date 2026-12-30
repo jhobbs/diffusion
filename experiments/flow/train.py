@@ -7,6 +7,10 @@ the edges are sharpest and the errors largest.  The network jumps a -> b and a -
 its own answer at b to c.  The loss is the error of all three against the solver, and `split` times the difference
 between the two ways to c.  Muon, averaged weights, a cosine schedule.
 
+To try things (experiments/NOTES.md has what they gave): --optimiser adamw, --clip (0: none), --weight_decay, --peak (the share of the largest error in
+the loss), --early (the share of examples taken from a run's first moments), --amp (16-bit arithmetic).  The log has the gradient's size before clipping,
+how often it was clipped, and at every check the error of the weights as they are (RAW) beside that of the averaged ones (VAL).
+
 Every check_every steps the averaged weights are judged on the validation runs and, the same way, on some of the runs they
 learn from, at the same times (data.py, seen): a growing gap between the two is overtraining.  best.pt holds the weights best on the validation runs, and a run
 that has not bettered them for `patience` checks stops.
@@ -26,19 +30,19 @@ from flow.model import SOON, FlowJump, finish
 from power_jump import physics
 from power_jump.muon import Muon
 
-WARM_UP = 500
+WARM_UP, PEAK, EARLY = 500, 0.02, 9                   # steps; the share of the largest error in `size`; the frames that count as a run's first moments
 
 
-def size(off):
+def size(off, peak=PEAK):
     """What is lowered: each field's rms error, plus a little of its largest."""
-    return (physics.rms(off) + 0.02 * off.abs().amax(dim=(1, 2))).mean()
+    return (physics.rms(off) + peak * off.abs().amax(dim=(1, 2))).mean()
 
 
-def loss(op, w, t, split):
+def loss(op, w, t, split, peak=PEAK):
     """w = (a, b, c), fields (B, N, N) each; t = (a, b, c), seconds (B,)."""
     ab, ac = op.raw(torch.cat([w[0], w[0]]), torch.cat([t[1] - t[0], t[2] - t[0]])).chunk(2)
     abc = op.raw(finish(ab, w[0]), t[2] - t[1])
-    return (size(ab - w[1]) + size(ac - w[2]) + size(abc - w[2])) / 3 + split * size(abc - ac)
+    return (size(ab - w[1], peak) + size(ac - w[2], peak) + size(abc - w[2], peak)) / 3 + split * size(abc - ac, peak)
 
 
 @torch.no_grad()
@@ -55,9 +59,12 @@ def validation(op, frames, times, batch=25):
 
 def train(name, data_dir="experiments/flow/data", hours=None, steps=None, width=64, batch=32, lr=1e-3, split=1.0, device="cuda",
           out_dir="experiments/flow/runs", init=None, seed=0,
-          check_every=1000, patience=12, fresh=0.5, resume=False):
+          check_every=1000, patience=12, fresh=0.5, resume=False,
+          optimiser="muon", clip=1.0, weight_decay=1e-4, early=0.0, peak=PEAK, amp=False):
     if not hours and not steps:
         raise ValueError("say how long to train: hours, steps, or both")
+    if optimiser not in ("muon", "adamw"):
+        raise ValueError(f'the optimiser is "muon" or "adamw", not {optimiser!r}')
     torch.manual_seed(seed)
     frames, times = data.load("train", data_dir)
     val = data.load("val", data_dir)
@@ -70,7 +77,8 @@ def train(name, data_dir="experiments/flow/data", hours=None, steps=None, width=
     if device.startswith("cuda"):
         op.net.compile()                              # half as long again per step without it
     weights, averaged = list(op.net.parameters()), list(average.net.parameters())
-    optimiser = Muon(weights, lr=lr, weight_decay=1e-4)
+    how = (optimiser, clip, weight_decay, early, peak, amp)
+    optimiser = (Muon if optimiser == "muon" else torch.optim.AdamW)(weights, lr=lr, weight_decay=weight_decay)
     folder = os.path.join(out_dir, name)
     os.makedirs(folder, exist_ok=True)
     log = open(os.path.join(folder, "log.txt"), "a")
@@ -80,17 +88,17 @@ def train(name, data_dir="experiments/flow/data", hours=None, steps=None, width=
 
     def judge(best):
         number = validation(average, *val)
-        say(f"step {step:7d}  VAL {number:.4e}  TRAINED ON {validation(average, *seen):.4e}" + ("  best" if number < best else ""))
+        say(f"step {step:7d}  VAL {number:.4e}  TRAINED ON {validation(average, *seen):.4e}  RAW {validation(op, *val):.4e}" + ("  best" if number < best else ""))
         if number < best:
             average.save(best_path)
         return min(best, number)
 
     say(f"--- {name}: {sum(p.numel() for p in weights)} weights, width {op.net.width}, {len(frames)} runs, batch {batch}, lr {lr:g}, "
-        f"split {split:g}, fresh {fresh:g}, init {init}, seed {seed}, on {device}")
-    stale, best, best_path, losses = 0, math.inf, os.path.join(folder, "best.pt"), []
+        f"split {split:g}, fresh {fresh:g}, init {init}, seed {seed}, on {device}; {how[0]}, clip {clip:g}, weight decay {weight_decay:g}, early {early:g}, peak {peak:g}, amp {amp}")
+    stale, best, best_path, losses, sizes = 0, math.inf, os.path.join(folder, "best.pt"), [], []
     t0, step, validated = time.perf_counter(), 0, -1
     state_path, on_gpu = os.path.join(folder, "state.pt"), device.startswith("cuda")
-    settings = {"hours": hours, "steps": steps, "width": op.net.width, "batch": batch, "lr": lr, "split": split, "fresh": fresh, "seed": seed, "runs": len(frames)}
+    settings = {"hours": hours, "steps": steps, "width": op.net.width, "batch": batch, "lr": lr, "split": split, "fresh": fresh, "seed": seed, "runs": len(frames), "how": how}
 
     def keep():
         torch.save({"settings": settings, "net": op.net.state_dict(), "average": average.net.state_dict(), "optimiser": optimiser.state_dict(),
@@ -119,13 +127,16 @@ def train(name, data_dir="experiments/flow/data", hours=None, steps=None, width=
         for group in optimiser.param_groups:
             group["lr"] = lr * warm * (0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * done)))
         runs = torch.randint(len(frames), (batch,), device=device)
-        when = torch.rand(batch, frames.shape[1], device=device).argsort(dim=1)[:, :3].sort(dim=1).values
+        when = torch.rand(batch, frames.shape[1], device=device)
+        when[:, EARLY:] += torch.rand(batch, 1, device=device) < early       # (those examples take their three frames from the first EARLY)
+        when = when.argsort(dim=1)[:, :3].sort(dim=1).values
         when[:, 0] *= torch.rand(batch, device=device) >= fresh
         w, t = [data.unpack(frames[runs, when[:, k]]) for k in range(3)], [times[runs, when[:, k]] for k in range(3)]
-        now = loss(op, w, t, split)
+        with torch.autocast(device.split(":")[0], dtype=torch.bfloat16, enabled=amp):
+            now = loss(op, w, t, split, peak)
         optimiser.zero_grad()
         now.backward()
-        torch.nn.utils.clip_grad_norm_(weights, 1.0)
+        sizes.append(torch.nn.utils.clip_grad_norm_(weights, clip or math.inf))
         optimiser.step()
         with torch.no_grad():
             torch._foreach_lerp_(averaged, weights, 1 - min(0.999, (1 + step) / (10 + step)))
@@ -136,7 +147,9 @@ def train(name, data_dir="experiments/flow/data", hours=None, steps=None, width=
             if not math.isfinite(recent):
                 raise RuntimeError(f"the loss is {recent} at step {step}")
             losses[10:-10] = []
-            say(f"step {step:7d}  {time.perf_counter() - t0:7.0f} s  loss {recent:.3e}")
+            gradient = torch.stack(sizes)
+            say(f"step {step:7d}  {time.perf_counter() - t0:7.0f} s  loss {recent:.3e}  grad {float(gradient.mean()):.2e}  clipped {float((gradient > (clip or math.inf)).float().mean()):.0%}")
+            sizes.clear()
         if step % check_every == 0:
             before, validated, best = best, step, judge(best)
             stale = 0 if best < before else stale + 1
@@ -157,7 +170,9 @@ if __name__ == "__main__":
     parser.add_argument("name")
     for option, kind, default in (("data_dir", str, "experiments/flow/data"), ("hours", float, None), ("steps", int, None), ("width", int, 64), ("batch", int, 32),
                                   ("lr", float, 1e-3), ("split", float, 1.0), ("device", str, "cuda"), ("init", str, None), ("seed", int, 0),
-                                  ("check_every", int, 1000), ("patience", int, 12), ("fresh", float, 0.5)):
+                                  ("check_every", int, 1000), ("patience", int, 12), ("fresh", float, 0.5),
+                                  ("optimiser", str, "muon"), ("clip", float, 1.0), ("weight_decay", float, 1e-4), ("early", float, 0.0), ("peak", float, PEAK)):
         parser.add_argument("--" + option, type=kind, default=default)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--amp", action="store_true")
     print(train(**vars(parser.parse_args())))

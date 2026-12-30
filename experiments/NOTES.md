@@ -25,7 +25,11 @@ experiment's RESULTS.md. Add to it after every stage, failures included.
 - Semigroup: jump a to b to c and a to c, compare all with the solver and the two with each other. It made single jumps better too:
   0.0008 against 0.0012 average; the largest error did not change. (tested, 6 minutes)
 - PINNs: weigh the residual by how long the error it causes lasts; with Muon, 3.4% fell to 0.8%. (tested; the weighing alone gave 3.1%, Muon alone 3.6% but with a third of the steps)
-- A little of the largest error in the loss (0.02 x) beside the rms. (guess)
+- A little of the largest error in the loss (0.02 x) beside the rms: without it the validation error was 6% higher, at the edge of
+  the noise, and the largest errors no clearer. Harmless, hardly needed. (tested, one seed)
+- The semigroup weight cannot buy agreement between two jumps and one. At 3 x everything was 30% worse, *the agreement too*
+  (0.0041 against 0.0032); at 0.3 x the validation error was 6% lower and the agreement the same within noise. Agreement follows
+  accuracy. (tested, 3,000 steps)
 
 - Time as log(t + 0.02 s): 12% lower error than with 1 s once jumps down to 0.1 s are learned. Saturated LETd paper moves water across a grid
   spacing in under a millisecond. (tested, N = 33, one seed)
@@ -35,7 +39,15 @@ experiment's RESULTS.md. Add to it after every stage, failures included.
 - Muon at 5 x the base rate (0.005) for the matrices, AdamW for the rest; 2 x and 10 x were worse. (tested, power law)
 - Cosine to 1% of the rate. Much of the gain comes in the last third, so a run cut short looks worse than it is, and trials of
   different lengths cannot be compared by step. (once)
-- Averaged weights (0.999) for validation and for use. (guess)
+- Averaged weights (0.999): 30% better than the weights as they are in the middle of a run (0.0064 against 0.0089 at a third), no
+  different at the end of a cosine schedule. They are for the checks along the way and for early stopping. (tested)
+- Rate 0.001 from scratch: 0.0003 gave 88% more error and 0.003 39% more. (tested, 3,000 steps)
+- **Continuing a trained network: a tenth of the rate or less.** At 0.001 the validation error doubled in 2,000 steps and took 40,000
+  to come back (40% of a 75-minute run); at 0.0003 the weights were still 2.3 x worse after 1,000 steps; at 0.0001 and 0.00003 nothing was lost.
+  The 500-step warm-up does not protect it. (tested)
+- Muon against AdamW alone, both at 0.001: AdamW's error was 2.2 x Muon's. One rate for AdamW only. (once)
+- Clipping the gradient at 1: it cut 10 to 20% of the first steps and none of the last (the gradient falls from 0.6 to 0.2),
+  and without it the result was the same. (tested)
 - Six minutes gave 0.0008, 45 minutes 0.00035 (7.7 x the steps). (once)
 
 ## Data
@@ -58,6 +70,42 @@ experiment's RESULTS.md. Add to it after every stage, failures included.
 - Kept as 16-bit whole numbers: 8.7 GB, all on the GPU, no loader needed.
 - The solver's own error (4e-6) must be far below the network's; it is, by 20 x.
 
+## Checking the training itself (2026-12-30)
+
+Seventeen trials of 3,000 steps on 3,000 runs, one change each, five minutes each on an A100 ($4 in all); lists in
+`flow/cloud/study/`, `flow/cloud/table.py` makes the table from the logs. Validation error, lower is better:
+
+| Trial | Validation | Against the standard |
+|---|---|---|
+| Standard, seeds 0, 1, 2 | 0.00247, 0.00253, 0.00244 | noise: 2% |
+| Rate 0.0003 / 0.003 | 0.00463 / 0.00342 | 88% / 39% worse |
+| AdamW | 0.00542 | 2.2 x |
+| No clipping | 0.00249 | the same |
+| 30% of examples from a run's first moments | 0.00237 | 4% better; hard starts' jumps up to 6 s 23 to 37% better |
+| 16-bit arithmetic | 0.00258 | 4% worse, steps 1.55 x faster |
+| Width 96 | 0.00228 | 8% better, steps 1.6 x slower |
+| Batch 16, twice the steps | 0.00229 | 8% better, 1.3 x the time |
+| No largest-error term | 0.00262 | 6% worse |
+| Semigroup weight 0.3 / 3 | 0.00233 / 0.00323 | 6% better / 30% worse |
+| Trained network continued at 0.0003 / 0.0001 / 0.00003 | 0.00051 / 0.00046 / 0.00046 | from 0.00045 |
+
+- **Measure the noise first**: three seeds cost 15 minutes and say what every other trial means. Here 2% on the validation error,
+  so 5% is a difference; but up to 30% between seeds on one jump length's 95% figure, so those need more than one seed. (tested)
+- **Short trials say what is better early, not what is better at the end.** 16-bit arithmetic looked free at an error of 0.0025.
+  The trained network (average error 0.0002) run in 16-bit is 2 to 11 x worse, 0.0006 to 0.0018: its rounding is a floor far above
+  the target. Before trusting a trial's verdict, test the change at the accuracy aimed for. (tested, on the laptop, free)
+- **A longer run beats a wider network or a smaller batch, per dollar, at this stage.** Error falls roughly as steps^-0.67
+  (0.0025 at 3,000 steps, 0.0013 at 7,700), so 1.6 x the time buys about 27%; width 96 bought 8% for it. Whether width lifts the
+  floor of a long run is not settled by this. (once; the exponent is from two runs on different data)
+- **Learning 16 runs by heart did not work in 3,000 steps**: loss 0.0022, against 0.0028 on 3,000 runs. Training here is limited by
+  how fast it optimises, not by the data; that fits unseen runs being only 16% worse than trained-on ones after 92,000 steps. (once)
+- **Train on the hard end of the input on purpose.** With 30% of examples from the first six seconds, hard starts were 34% better at
+  0.1 s, 37% at 1 s and 23% at 6 s, and between 5% better and 14% worse beyond 30 s (within noise for one seed). The overall number hardly moved:
+  score what you care about, by jump length. (tested, one seed)
+- Log the gradient's size and the share of steps clipped: it took one trial to show clipping was idle. (tested)
+- What was not tried: other rates for AdamW, weight decay, warm-up length, a continued run on *all* the data at a low rate, any of this
+  at the end of a long run.
+
 ## Judging
 
 - At every check, the validation error and the same error on trained-on runs, *at the same times and by kind of start*: the gap is overtraining.
@@ -77,7 +125,10 @@ The skill `cloud-gpu-training` (~/.claude/skills) has the procedure, helpers and
 | GH200 | 2.59 | 45 ms (70 without compiling) | 64 cores: 10,000 solver runs in 6 minutes |
 | A100 SXM4 | 1.99 | 88 ms (about 120 while the cores build data) | 30 cores: 12,000 solver runs in 17 minutes. Per step it costs 1.5 x a GH200 |
 
-- `net.compile()`: 1.5 x faster steps. (tested)
+- `net.compile()`: 1.5 x faster steps. (tested) It takes 10 s on idle cores and 75 s while they build data.
+- 16-bit arithmetic (`--amp`): 1.55 x faster steps, and useless below an error of about 0.001 (see the study). (tested)
+- A speed test that compiles five variants took over a minute each with the GPU idle: time variants on the laptop, or in the trials themselves.
+- 3,000 solver runs took 6 minutes on the A100's 30 cores; no GH200 was free that day.
 - Batches of 64 take 1.8 x as long as 32: little to gain. (tested)
 
 - A GH200 went silent 20-odd minutes into a session (2026-12-28), restart included: everything on it was lost, about $2.

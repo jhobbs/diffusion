@@ -182,6 +182,44 @@ def test_a_run_that_died_goes_on_as_if_nothing_had_happened():
     raise AssertionError("went on with other settings")
 
 
+def test_the_log_tells_the_size_of_the_gradient_how_often_it_was_cut_and_the_unaveraged_error():
+    out = folder()
+    options = dict(data_dir=out, steps=200, width=8, batch=2, device="cpu", out_dir=out)
+    train.train("cut", clip=1e-9, **options)
+    train.train("free", clip=0, **options)
+    cut, free = (open(os.path.join(out, name, "log.txt")).read() for name in ("cut", "free"))
+    assert "grad " in cut and "clipped 100%" in cut and "clipped 0%" in free and "RAW " in cut
+
+
+def test_early_examples_are_the_first_moments_of_a_run():
+    out = folder()
+    _, times = data.load("train", out)
+    real, latest = train.loss, []
+    def spy(op, w, t, *more):
+        latest.append(float(t[2].max()))
+        return real(op, w, t, *more)
+    train.loss = spy
+    try:
+        for early in (1.0, 0.0):
+            latest.clear()
+            train.train("e", data_dir=out, steps=30, width=8, batch=4, device="cpu", out_dir=out, early=early)
+            assert (max(latest) <= float(times[:, train.EARLY - 1].max()) + 1e-3) == (early == 1.0)       # (the times are kept in single precision)
+    finally:
+        train.loss = real
+
+
+def test_the_other_ways_to_train_run_and_an_unknown_one_is_refused():
+    out = folder()
+    options = dict(data_dir=out, steps=12, width=8, batch=2, device="cpu", out_dir=out)
+    for other in ({"optimiser": "adamw"}, {"amp": True}, {"peak": 0.0, "weight_decay": 0.0}):
+        assert math.isfinite(train.train("other", **options, **other)["last_loss"])
+    try:
+        train.train("other", optimiser="sgd", **options)
+    except ValueError:
+        return
+    raise AssertionError("an unknown optimiser was not refused")
+
+
 def test_an_even_sheet_among_the_runs_does_not_spoil_training():
     op = model.FlowJump.fresh(width=8, N=N, seed=0)
     w = [torch.stack([torch.ones(N, N), FIELDS[0].float()]) for _ in range(3)]
