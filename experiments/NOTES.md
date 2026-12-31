@@ -53,9 +53,11 @@ experiment's RESULTS.md. Add to it after every stage, failures included.
   AdamW: 0.0003 gave 0.0077, 0.003 0.0245.
 - An optimiser's best rate is its own: at Muon's 0.001 SOAP looked only 7% better than Muon, at its own 0.003 33%. Give each
   a sweep of at least three before comparing. (tested)
-- L-BFGS to polish the trained network, on 1,024 fixed examples on the GPU (`flow/polish.py`): the loss on them fell 0.3% in thirty steps and
-  then not at all in fifty more; validation did not move. On the laptop's processor with 32 examples it does move (19% in 24 steps), so
-  it is not the loss's kinks or single precision alone. Not understood; the GPU's convolutions not giving the same number twice is one suspect. (once)
+- **L-BFGS to polish the trained network learns its examples by heart** (`flow/polish.py`). On the laptop's GPU, 256 fixed examples, 40 steps:
+  the loss on them fell 11%, the validation error *rose* 9%, and the error on the same runs at other times rose 3%. On the rented GPU,
+  with 1,024 examples, it stalled instead: 0.3% in thirty steps, then nothing (not understood; the compiled network or the GPU's
+  convolutions not giving the same number twice are suspects). It needs the same examples at every step, and a set small enough for that is
+  small enough to memorise. (tested, once each)
 - Clipping the gradient at 1: it cut 10 to 20% of the first steps and none of the last (the gradient falls from 0.6 to 0.2),
   and without it the result was the same. (tested)
 - Six minutes gave 0.0008, 45 minutes 0.00035 (7.7 x the steps). (once)
