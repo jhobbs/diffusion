@@ -1,0 +1,2 @@
+recipe --steps 3000 --data_dir small --optimiser soap --lr 3e-3 --early 0.3 --split 0.3
+soap_s1 --steps 3000 --data_dir small --optimiser soap --lr 3e-3 --seed 1

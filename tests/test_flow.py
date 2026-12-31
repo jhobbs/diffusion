@@ -5,7 +5,7 @@ import math, os, sys, tempfile, time
 import torch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "experiments"))
 from diffusion import Diffusivity, cell_areas, make_stepper
-from flow import data, fields, model, score, train
+from flow import data, fields, model, polish, score, train
 
 N = 33
 FIELDS = torch.rand((4, N, N), dtype=torch.float64, generator=torch.Generator().manual_seed(1))
@@ -211,13 +211,24 @@ def test_early_examples_are_the_first_moments_of_a_run():
 def test_the_other_ways_to_train_run_and_an_unknown_one_is_refused():
     out = folder()
     options = dict(data_dir=out, steps=12, width=8, batch=2, device="cpu", out_dir=out)
-    for other in ({"optimiser": "adamw"}, {"amp": True}, {"peak": 0.0, "weight_decay": 0.0}):
+    for other in ({"optimiser": "adamw"}, {"optimiser": "soap"}, {"amp": True}, {"peak": 0.0, "weight_decay": 0.0}):
         assert math.isfinite(train.train("other", **options, **other)["last_loss"])
     try:
         train.train("other", optimiser="sgd", **options)
     except ValueError:
         return
     raise AssertionError("an unknown optimiser was not refused")
+
+
+def test_polishing_lowers_the_error_on_its_examples_and_never_gives_back_worse_on_unseen_runs():
+    out = folder()
+    start = train.train("rough", data_dir=out, steps=20, width=8, batch=2, device="cpu", out_dir=out)["best_path"]
+    got = polish.polish(start, "polished", data_dir=out, examples=6, rounds=2, device="cpu", out_dir=out)
+    assert got["last_loss"] < 0.9 * got["first_loss"] and got["best_val"] <= got["first_val"]
+    kept = train.validation(model.FlowJump.load(got["best_path"]), *data.load("val", out))
+    assert abs(kept - got["best_val"]) < 1e-6 * kept
+    again = polish.polish(start, "polished", data_dir=out, examples=6, rounds=2, device="cpu", out_dir=out)
+    assert again["last_loss"] == got["last_loss"]                      # the same examples for the same seed
 
 
 def test_an_even_sheet_among_the_runs_does_not_spoil_training():

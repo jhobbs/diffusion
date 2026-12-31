@@ -9,6 +9,7 @@ scipy
 matplotlib
 pillow
 scikit-image         # tests/screen.py: colour differences as a monitor shows them
+pytorch-optimizer    # experiments/flow/train.py --optimiser soap, and its test
 ipykernel
 jupyterlab
 openvino             # the drop network only: running it on the GPU or NPU

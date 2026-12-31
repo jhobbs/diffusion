@@ -1,0 +1,7 @@
+m0 --steps 3000 --data_dir small
+soap1e-3 --steps 3000 --data_dir small --optimiser soap --lr 1e-3
+soap3e-3 --steps 3000 --data_dir small --optimiser soap --lr 3e-3
+soap3e-4 --steps 3000 --data_dir small --optimiser soap --lr 3e-4
+adamw3e-3 --steps 3000 --data_dir small --optimiser adamw --lr 3e-3
+adamw3e-4 --steps 3000 --data_dir small --optimiser adamw --lr 3e-4
+soap1e-2 --steps 3000 --data_dir small --optimiser soap --lr 1e-2

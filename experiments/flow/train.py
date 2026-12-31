@@ -7,7 +7,7 @@ the edges are sharpest and the errors largest.  The network jumps a -> b and a -
 its own answer at b to c.  The loss is the error of all three against the solver, and `split` times the difference
 between the two ways to c.  Muon, averaged weights, a cosine schedule.
 
-To try things (experiments/NOTES.md has what they gave): --optimiser adamw, --clip (0: none), --weight_decay, --peak (the share of the largest error in
+To try things (experiments/NOTES.md has what they gave): --optimiser adamw or soap (needs the package pytorch-optimizer), --clip (0: none), --weight_decay, --peak (the share of the largest error in
 the loss), --early (the share of examples taken from a run's first moments), --amp (16-bit arithmetic).  The log has the gradient's size before clipping,
 how often it was clipped, and at every check the error of the weights as they are (RAW) beside that of the averaged ones (VAL).
 
@@ -45,6 +45,17 @@ def loss(op, w, t, split, peak=PEAK):
     return (size(ab - w[1], peak) + size(ac - w[2], peak) + size(abc - w[2], peak)) / 3 + split * size(abc - ac, peak)
 
 
+def examples(frames, times, batch, fresh=0.5, early=0.0):
+    """Three frames a < b < c of `batch` runs drawn at random, and their times: (a, b, c), (ta, tb, tc)."""
+    device = frames.device
+    runs = torch.randint(len(frames), (batch,), device=device)
+    when = torch.rand(batch, frames.shape[1], device=device)
+    when[:, EARLY:] += torch.rand(batch, 1, device=device) < early           # (those examples take their three frames from the first EARLY)
+    when = when.argsort(dim=1)[:, :3].sort(dim=1).values
+    when[:, 0] *= torch.rand(batch, device=device) >= fresh
+    return [data.unpack(frames[runs, when[:, k]]) for k in range(3)], [times[runs, when[:, k]] for k in range(3)]
+
+
 @torch.no_grad()
 def validation(op, frames, times, batch=25):
     """The mean of `size` over the validation runs, for the jumps from the start to every later kept time."""
@@ -63,8 +74,8 @@ def train(name, data_dir="experiments/flow/data", hours=None, steps=None, width=
           optimiser="muon", clip=1.0, weight_decay=1e-4, early=0.0, peak=PEAK, amp=False):
     if not hours and not steps:
         raise ValueError("say how long to train: hours, steps, or both")
-    if optimiser not in ("muon", "adamw"):
-        raise ValueError(f'the optimiser is "muon" or "adamw", not {optimiser!r}')
+    if optimiser not in ("muon", "adamw", "soap"):
+        raise ValueError(f'the optimiser is "muon", "adamw" or "soap", not {optimiser!r}')
     torch.manual_seed(seed)
     frames, times = data.load("train", data_dir)
     val = data.load("val", data_dir)
@@ -78,7 +89,10 @@ def train(name, data_dir="experiments/flow/data", hours=None, steps=None, width=
         op.net.compile()                              # half as long again per step without it
     weights, averaged = list(op.net.parameters()), list(average.net.parameters())
     how = (optimiser, clip, weight_decay, early, peak, amp)
-    optimiser = (Muon if optimiser == "muon" else torch.optim.AdamW)(weights, lr=lr, weight_decay=weight_decay)
+    if optimiser == "soap":
+        from pytorch_optimizer import SOAP             # Adam in the directions of Shampoo's preconditioner (Vyas et al. 2024)
+    optimiser = {"muon": Muon, "adamw": torch.optim.AdamW}.get(optimiser) or SOAP
+    optimiser = optimiser(weights, lr=lr, weight_decay=weight_decay)
     folder = os.path.join(out_dir, name)
     os.makedirs(folder, exist_ok=True)
     log = open(os.path.join(folder, "log.txt"), "a")
@@ -126,12 +140,7 @@ def train(name, data_dir="experiments/flow/data", hours=None, steps=None, width=
         warm = min(1.0, max((step + 1) / WARM_UP, done / 0.05))
         for group in optimiser.param_groups:
             group["lr"] = lr * warm * (0.01 + 0.99 * 0.5 * (1 + math.cos(math.pi * done)))
-        runs = torch.randint(len(frames), (batch,), device=device)
-        when = torch.rand(batch, frames.shape[1], device=device)
-        when[:, EARLY:] += torch.rand(batch, 1, device=device) < early       # (those examples take their three frames from the first EARLY)
-        when = when.argsort(dim=1)[:, :3].sort(dim=1).values
-        when[:, 0] *= torch.rand(batch, device=device) >= fresh
-        w, t = [data.unpack(frames[runs, when[:, k]]) for k in range(3)], [times[runs, when[:, k]] for k in range(3)]
+        w, t = examples(frames, times, batch, fresh, early)
         with torch.autocast(device.split(":")[0], dtype=torch.bfloat16, enabled=amp):
             now = loss(op, w, t, split, peak)
         optimiser.zero_grad()

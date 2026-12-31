@@ -45,7 +45,17 @@ experiment's RESULTS.md. Add to it after every stage, failures included.
 - **Continuing a trained network: a tenth of the rate or less.** At 0.001 the validation error doubled in 2,000 steps and took 40,000
   to come back (40% of a 75-minute run); at 0.0003 the weights were still 2.3 x worse after 1,000 steps; at 0.0001 and 0.00003 nothing was lost.
   The 500-step warm-up does not protect it. (tested)
-- Muon against AdamW alone, both at 0.001: AdamW's error was 2.2 x Muon's. One rate for AdamW only. (once)
+- **SOAP beat Muon by a third, and Muon beat AdamW by half**, each at the best of three rates, on the flow operator: validation error
+  0.0017 (SOAP at 0.003; two seeds 0.00168, 0.00161), 0.0025 (Muon at 0.001; four runs 0.00244 to 0.00253), 0.0054 (AdamW at 0.001).
+  SOAP's steps take 13% longer. Soft starts gained most: the 95% average error fell from 0.0017 to 0.00075, hard starts from 0.0037 to 0.0030,
+  and two jumps against one from 0.0033 to 0.0025. (tested, 3,000 steps; not yet in a long run)
+  SOAP: `pytorch-optimizer`, its defaults but our weight decay. Its rates: 0.0003 gave 0.0040, 0.001 0.0023, 0.003 0.0017, 0.01 0.0019.
+  AdamW: 0.0003 gave 0.0077, 0.003 0.0245.
+- An optimiser's best rate is its own: at Muon's 0.001 SOAP looked only 7% better than Muon, at its own 0.003 33%. Give each
+  a sweep of at least three before comparing. (tested)
+- L-BFGS to polish the trained network, on 1,024 fixed examples on the GPU (`flow/polish.py`): the loss on them fell 0.3% in thirty steps and
+  then not at all in fifty more; validation did not move. On the laptop's processor with 32 examples it does move (19% in 24 steps), so
+  it is not the loss's kinks or single precision alone. Not understood; the GPU's convolutions not giving the same number twice is one suspect. (once)
 - Clipping the gradient at 1: it cut 10 to 20% of the first steps and none of the last (the gradient falls from 0.6 to 0.2),
   and without it the result was the same. (tested)
 - Six minutes gave 0.0008, 45 minutes 0.00035 (7.7 x the steps). (once)
@@ -72,14 +82,16 @@ experiment's RESULTS.md. Add to it after every stage, failures included.
 
 ## Checking the training itself (2026-12-30)
 
-Seventeen trials of 3,000 steps on 3,000 runs, one change each, five minutes each on an A100 ($4 in all); lists in
+Twenty-six trials of 3,000 steps on 3,000 runs, one change each, five minutes each on an A100 ($6.25 in all, in two sessions); lists in
 `flow/cloud/study/`, `flow/cloud/table.py` makes the table from the logs. Validation error, lower is better:
 
 | Trial | Validation | Against the standard |
 |---|---|---|
 | Standard, seeds 0, 1, 2 | 0.00247, 0.00253, 0.00244 | noise: 2% |
 | Rate 0.0003 / 0.003 | 0.00463 / 0.00342 | 88% / 39% worse |
-| AdamW | 0.00542 | 2.2 x |
+| AdamW at 0.001 (0.0003 / 0.003) | 0.00542 (0.0077 / 0.0245) | 2.2 x |
+| SOAP at 0.003, two seeds (0.0003 / 0.001 / 0.01) | 0.00168, 0.00161 (0.0040 / 0.0023 / 0.0019) | 33% better, steps 13% slower |
+| SOAP with 30% early examples and semigroup weight 0.3 | 0.00161 | as SOAP alone; short jumps better, long ones worse |
 | No clipping | 0.00249 | the same |
 | 30% of examples from a run's first moments | 0.00237 | 4% better; hard starts' jumps up to 6 s 23 to 37% better |
 | 16-bit arithmetic | 0.00258 | 4% worse, steps 1.55 x faster |
@@ -102,8 +114,11 @@ Seventeen trials of 3,000 steps on 3,000 runs, one change each, five minutes eac
 - **Train on the hard end of the input on purpose.** With 30% of examples from the first six seconds, hard starts were 34% better at
   0.1 s, 37% at 1 s and 23% at 6 s, and between 5% better and 14% worse beyond 30 s (within noise for one seed). The overall number hardly moved:
   score what you care about, by jump length. (tested, one seed)
+- With SOAP the same sampling moved more: hard starts' error at 0.1 s fell from 0.0043 to 0.0028 and at 1 s from 0.0035 to 0.0023, but
+  at 30 s and beyond it rose from 0.0022 to 0.0030 and soft starts' at 600 s from 0.00075 to 0.0013. (The semigroup weight was 0.3 in
+  that run too, so the two are not told apart.) It is a trade between short and long jumps, not a gain. (once)
 - Log the gradient's size and the share of steps clipped: it took one trial to show clipping was idle. (tested)
-- What was not tried: other rates for AdamW, weight decay, warm-up length, a continued run on *all* the data at a low rate, any of this
+- What was not tried: weight decay, warm-up length, a continued run on *all* the data at a low rate, any of this
   at the end of a long run.
 
 ## Judging

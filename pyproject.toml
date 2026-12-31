@@ -12,7 +12,7 @@ dependencies = ["numpy", "torch", "matplotlib", "pillow", "scipy"]
 
 [project.optional-dependencies]
 notebooks = ["ipython", "ipykernel"]
-tests = ["scikit-image"]
+tests = ["scikit-image", "pytorch-optimizer"]
 accelerators = ["openvino"]
 
 [tool.setuptools]
