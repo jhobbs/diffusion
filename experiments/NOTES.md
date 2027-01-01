@@ -49,6 +49,11 @@ experiment's RESULTS.md. Add to it after every stage, failures included.
   0.0017 (SOAP at 0.003; two seeds 0.00168, 0.00161), 0.0025 (Muon at 0.001; four runs 0.00244 to 0.00253), 0.0054 (AdamW at 0.001).
   SOAP's steps take 13% longer. Soft starts gained most: the 95% average error fell from 0.0017 to 0.00075, hard starts from 0.0037 to 0.0030,
   and two jumps against one from 0.0033 to 0.0025. (tested, 3,000 steps; not yet in a long run)
+  **In a long run it held**: 45,000 steps from scratch with SOAP (60 minutes) ended at 0.00042, where 92,000 steps with Muon on top of
+  two earlier trainings had ended at 0.00045; the worst hard run's error halved and two jumps agree with one better (0.0006 against 0.0007,
+  held-out kinds 0.00075 against 0.0013). The gain is smaller than the trials' third, or the comparison too uneven to say. (once)
+  On a GH200 SOAP's step took 77 ms against Muon's 56: 1.4 x, not the A100's 1.13 x; its GPU was 70% busy.
+  With SOAP the averaged weights matter more: half the error of the weights as they are for most of the long run (0.0010 against 0.0023 at 20,000 steps).
   SOAP: `pytorch-optimizer`, its defaults but our weight decay. Its rates: 0.0003 gave 0.0040, 0.001 0.0023, 0.003 0.0017, 0.01 0.0019.
   AdamW: 0.0003 gave 0.0077, 0.003 0.0245.
 - An optimiser's best rate is its own: at Muon's 0.001 SOAP looked only 7% better than Muon, at its own 0.003 33%. Give each
@@ -84,7 +89,7 @@ experiment's RESULTS.md. Add to it after every stage, failures included.
 
 ## Checking the training itself (2026-12-30)
 
-Twenty-six trials of 3,000 steps on 3,000 runs, one change each, five minutes each on an A100 ($6.25 in all, in two sessions); lists in
+Twenty-nine trials of 3,000 steps on 3,000 runs, one change each, five minutes each, most on an A100 ($6.25 in two sessions, three more beside the long SOAP run); lists in
 `flow/cloud/study/`, `flow/cloud/table.py` makes the table from the logs. Validation error, lower is better:
 
 | Trial | Validation | Against the standard |
@@ -94,6 +99,9 @@ Twenty-six trials of 3,000 steps on 3,000 runs, one change each, five minutes ea
 | AdamW at 0.001 (0.0003 / 0.003) | 0.00542 (0.0077 / 0.0245) | 2.2 x |
 | SOAP at 0.003, two seeds (0.0003 / 0.001 / 0.01) | 0.00168, 0.00161 (0.0040 / 0.0023 / 0.0019) | 33% better, steps 13% slower |
 | SOAP with 30% early examples and semigroup weight 0.3 | 0.00161 | as SOAP alone; short jumps better, long ones worse |
+| SOAP with 30% early examples | 0.00174 | 5% worse; the same trade |
+| SOAP, width 96 | 0.00162 | the same: with SOAP the width bought nothing |
+| Trained network continued with SOAP at 0.0001 | 0.00046 | from 0.00045: nothing, as with Muon |
 | No clipping | 0.00249 | the same |
 | 30% of examples from a run's first moments | 0.00237 | 4% better; hard starts' jumps up to 6 s 23 to 37% better |
 | 16-bit arithmetic | 0.00258 | 4% worse, steps 1.55 x faster |
@@ -118,7 +126,9 @@ Twenty-six trials of 3,000 steps on 3,000 runs, one change each, five minutes ea
   score what you care about, by jump length. (tested, one seed)
 - With SOAP the same sampling moved more: hard starts' error at 0.1 s fell from 0.0043 to 0.0028 and at 1 s from 0.0035 to 0.0023, but
   at 30 s and beyond it rose from 0.0022 to 0.0030 and soft starts' at 600 s from 0.00075 to 0.0013. (The semigroup weight was 0.3 in
-  that run too, so the two are not told apart.) It is a trade between short and long jumps, not a gain. (once)
+  that run too; early examples alone gave the same picture, hard starts a quarter better up to 6 s and 20 to 40% worse from 30 s on.)
+  It is a trade between short and long jumps, not a gain. (tested, one seed each)
+- A continued run on 3,000 of the 24,000 runs never improved the trained network, at any rate or with either optimiser: to go on, use all the data. (tested)
 - Log the gradient's size and the share of steps clipped: it took one trial to show clipping was idle. (tested)
 - What was not tried: weight decay, warm-up length, a continued run on *all* the data at a low rate, any of this
   at the end of a long run.

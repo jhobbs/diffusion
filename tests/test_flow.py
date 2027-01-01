@@ -153,9 +153,9 @@ def test_no_answer_is_drier_or_wetter_than_the_start_ever_was():
     assert (water(out) / water(FIELDS * 0.6 + 0.2) - 1).abs().max() < 1e-12 and (op(out, 60.0) - out).abs().max() > 0
 
 
-def test_a_run_that_died_goes_on_as_if_nothing_had_happened():
+def test_a_run_that_died_goes_on_as_if_nothing_had_happened(optimiser="muon"):
     out = folder()
-    options = dict(data_dir=out, steps=30, width=8, batch=2, device="cpu", out_dir=out, check_every=10)
+    options = dict(data_dir=out, steps=30, width=8, batch=2, device="cpu", out_dir=out, check_every=10, optimiser=optimiser)
     whole = train.train("whole", **options)
     real, calls = train.loss, []
     def dies(*a):
@@ -218,6 +218,10 @@ def test_the_other_ways_to_train_run_and_an_unknown_one_is_refused():
     except ValueError:
         return
     raise AssertionError("an unknown optimiser was not refused")
+
+
+def test_a_run_with_soap_that_died_goes_on_as_if_nothing_had_happened():
+    test_a_run_that_died_goes_on_as_if_nothing_had_happened("soap")
 
 
 def test_polishing_lowers_the_error_on_its_examples_and_never_gives_back_worse_on_unseen_runs():

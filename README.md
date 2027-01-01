@@ -60,7 +60,7 @@ Three physics-informed networks (PINNs). All learn from the equation alone: no s
 ## A network trained on the solver
 
 <p align="center">
-  <img src="docs/images/flow_operator.png" width="700" alt="Three rows of pictures at the start, 6, 60 and 600 s: the letters K and X spreading by the solver, the same by the network, and their difference magnified 100 times">
+  <img src="docs/images/flow_operator.png" width="700" alt="Three rows of pictures at the start, 6, 60 and 600 s: the letter X spreading by the solver, the same by the network, and their difference magnified 100 times">
 </p>
 
 **The flow operator** (`experiments/flow/`) is a neural solution operator: `flow(w0, t)` takes *any* starting field of water on a 5 cm sheet with LETd
@@ -71,12 +71,13 @@ For jumps of 6 s and longer, 95% of the test runs stay within these errors again
 
 | | Target | Soft starts | Hard starts: sharp, saturated or thin | Kinds it never trained on |
 |---|---|---|---|---|
-| Average error | 0.0005 | 0.0003 | 0.0009 | 0.0012 |
-| Largest error | 0.010 | 0.003 | 0.014 | 0.013 |
-| Two jumps against one, average | 0.0005 | 0.0002 | 0.0007 | 0.0013 |
+| Average error | 0.0005 | 0.0003 | 0.0009 | 0.0011 |
+| Largest error | 0.010 | 0.004 | 0.012 | 0.013 |
+| Two jumps against one, average | 0.0005 | 0.0002 | 0.0006 | 0.0008 |
 
 It takes 19 ms on a laptop GPU, whatever the time. For 600 s the solver takes 1.2 to 2.2 s on the processor, or 0.38 s when loosened to an accuracy like the network's or
-a little better. Weak spots: a single dry point in saturated paper, and the first second after a sharp start. Its weights are not in the
+a little better. Weak spots: a single wet or dry point, and the first second after a sharp start. It was trained with the SOAP optimiser, which
+beat Muon and AdamW here. Its weights are not in the
 repository. Details: [RESULTS.md](experiments/flow/RESULTS.md); what all these trainings taught: [NOTES.md](experiments/NOTES.md).
 
 ## Where things are

@@ -3,7 +3,37 @@
 `flow(w0, t)`: the water t seconds after any start, in one evaluation of 20 ms, learned from solver runs. Errors are against the
 solver (tol 1e-4), in units of w (1 = saturated).
 
-**The third network (`all_w64`) meets every target on soft starts. On hard ones and on held-out kinds it is about twice over the average
+**The fourth network (`soap_w64`), trained from scratch with SOAP in 60 minutes, is the best so far. It meets every target on soft starts;
+on hard ones and held-out kinds it is 1.7 to 2.1 times over the average target and 1.2 to 1.3 times over the largest-error one, and
+two jumps agree with one to within the largest-error target everywhere.** (2027-01-01)
+
+| 95% of runs, at the hardest jump from 6 s up | Target | Soft (92) | Hard (208) | Held-out kinds (200) | Third network: hard / held out |
+|---|---|---|---|---|---|
+| Average error | 0.0005 | 0.00025 | 0.00086 | 0.0011 | 0.00090 / 0.0012 |
+| Largest error | 0.01 | 0.0039 | 0.012 | 0.013 | 0.014 / 0.013 |
+| Two jumps against one, average | 0.0005 | 0.00023 | 0.00060 | 0.00075 | 0.00071 / 0.0013 |
+| Two jumps against one, largest | 0.01 | 0.0031 | 0.0075 | 0.0072 | 0.0087 / 0.0082 |
+| Worst single run, average / largest | | 0.0004 / 0.010 | 0.0017 / 0.027 | 0.0014 / 0.020 | 0.0040 / 0.053, 0.0024 / 0.018 |
+
+The same test runs and held-out kinds as for the third network, so used a second time (`results_soap_w64_test.json`, `results_soap_w64_odd.json`).
+
+- Against the third network: the worst hard run's error halved, checkerboards went from 0.0021 to 0.0013 and sharp stripes from 0.0017 to 0.0010 on average,
+  specks from 0.036 to 0.020 at one point. Solids at one point are no better (0.018), and soft starts' largest error is a little higher (0.0039 against 0.0033).
+- Jumps of 0.1 s and 1 s, hard starts: 0.0016 / 0.065 and 0.0013 / 0.024 (average / largest).
+- One dry point in saturated paper: largest error 0.08 from 6 s on, where it was 0.2. One wet point in dry paper: 0.13 at 6 s and 0.08 at 600 s, worse than the
+  third network's 0.07 and 0.03.
+- Speed is the third network's: the same network, other weights.
+
+Training: 45,020 steps from scratch on the same 24,000 runs, SOAP at rate 0.003, everything else as before. Validation error 0.00042 against the third
+network's 0.00045, which had 92,402 steps with Muon on top of two earlier trainings. Unseen runs were 9% worse than trained-on ones, and the error
+was still falling when the schedule ended. Cloud: 91 minutes on a GH200, about $3.95, of which 20 minutes built the runs.
+
+    bash experiments/flow/cloud/stages.sh 3000 24000 62 60
+    python experiments/flow/train.py soap_w64 --hours 1.0 --optimiser soap --lr 3e-3
+
+# The third network (`all_w64`)
+
+**It meets every target on soft starts. On hard ones and on held-out kinds it is about twice over the average
 target and 1.3 to 1.4 times over the largest-error one.** It learned jumps from 0.1 s up and refuses shorter ones.
 
 | 95% of runs, at the hardest jump from 6 s up | Target | Soft (92) | Hard (208) | Held-out kinds (200) |
